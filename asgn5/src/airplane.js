@@ -13,6 +13,15 @@
 /** @type {number} */ export const moveSpeed = 0.03;  // Doubled from 0.015
 /** @type {number} */ export const returnSpeed = 0.97;
 
+// Propeller: a separate object inside plane.obj. The nose points slightly up in the
+// model, so the propeller has to spin around that tilted axis instead of straight Z.
+const PROPELLER = {
+    HUB: { x: 0, y: 0.2227, z: 1.0606 },  // Point on the spin axis, between the blades
+    TILT: 13.88 * Math.PI / 180,          // Upward tilt of the nose
+    IDLE_SPIN: 15,                        // Radians per second
+    SPIN_PER_SPEED: 3                     // Extra radians per second for each 1x of speed
+};
+
 // State variables that need to be modified
 let _currentRoll = 0;
 let _currentPitch = 0;
@@ -60,6 +69,8 @@ function loadAirplane(scene, camera, controls, noiseOffset, terrainPlane) {
                         root.name = 'airplane';
 
                         root.position.set(0, 0, 0);
+
+                        setupPropeller(root);
                         
                         const localAxesHelper = new THREE.AxesHelper(2);
                         localAxesHelper.name = 'localAxes';
@@ -136,6 +147,27 @@ function loadAirplane(scene, camera, controls, noiseOffset, terrainPlane) {
             }
         );
     });
+}
+
+// Move the propeller's pivot to its hub and line its Z axis up with the engine
+function setupPropeller(root) {
+    const propeller = root.getObjectByName('Propeller');
+    if (!propeller) return;
+
+    const { HUB, TILT } = PROPELLER;
+    propeller.geometry.translate(-HUB.x, -HUB.y, -HUB.z);
+    propeller.geometry.rotateX(TILT);
+    propeller.position.set(HUB.x, HUB.y, HUB.z);
+    propeller.rotation.x = -TILT;
+}
+
+// Spin the propeller, faster at higher flight speeds
+export function updatePropeller(root, speedMultiplier, deltaTime) {
+    const propeller = root.getObjectByName('Propeller');
+    if (!propeller) return;
+
+    const spinSpeed = PROPELLER.IDLE_SPIN + PROPELLER.SPIN_PER_SPEED * speedMultiplier;
+    propeller.rotation.z = (propeller.rotation.z + spinSpeed * deltaTime) % (Math.PI * 2);
 }
 
 // Movement control functions

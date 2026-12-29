@@ -6,11 +6,12 @@ import { speedMultiplier } from './asg5.js';
 const CHUNK_SIZE = 200;  // Size of each terrain chunk
 const CHUNK_RESOLUTION = 50;  // Resolution of each chunk (50x50 segments)
 // Note: PlaneGeometry creates vertices from -size/2 to +size/2, so chunks align at edges
-const CHUNKS_LOADED = 5;  // Number of chunks in each direction (5x5 grid = 25 chunks)
-const CHUNK_UPDATE_DISTANCE = CHUNK_SIZE * 0.5;  // Update chunks when airplane moves this far
+const CHUNKS_LOADED = 7;  // Number of chunks in each direction (7x7 grid), far enough that the fog hides new ones
+const FLIGHT_SPEED = 7.5;  // World units per second at 1x speed
 
 // Chunk storage
 const terrainChunks = new Map();  // Map of "x,z" -> chunk mesh
+let pendingChunks = [];  // Chunks waiting to be built, one per frame so crossing a border doesn't stall
 let chunkGroup = null;  // Group to hold all chunks
 let currentChunkX = 0;
 let currentChunkZ = 0;
@@ -376,9 +377,6 @@ function clearChunkEdges() {
 export function updateChunkEdgesPosition() {
     if (chunkEdgesGroup && chunkGroup) {
         chunkEdgesGroup.position.copy(chunkGroup.position);
-        if (chunkEdgesVisible) {
-            updateChunkEdges();
-        }
     }
 }
 
@@ -392,6 +390,7 @@ export function resetTerrainChunks() {
             chunk.material.dispose();
         }
         terrainChunks.clear();
+        pendingChunks = [];
     }
     
     // Reset chunk tracking
@@ -415,13 +414,14 @@ export function resetTerrainChunks() {
 }
 
 // Update terrain chunks based on airplane position
-export function updateTerrain(airplane, noiseOffset, plane) {
+export function updateTerrain(airplane, noiseOffset, deltaTime) {
     if (!chunkGroup || !airplane) {
         return;
     }
 
-    const baseSpeed = 0.5;  // Doubled from 0.25
-    const currentSpeed = baseSpeed * (1/4) * speedMultiplier;
+    // Distance covered this frame. Uses real time, like the rotation does, so a slow
+    // frame moves the terrain further instead of making it lag behind
+    const currentSpeed = FLIGHT_SPEED * speedMultiplier * deltaTime;
     
     // Get airplane's forward direction
     const forwardVector = new THREE.Vector3(0, 0, 1);
@@ -455,17 +455,16 @@ export function updateTerrain(airplane, noiseOffset, plane) {
         // Determine which chunks should exist (grid around current chunk)
         const halfChunks = Math.floor(CHUNKS_LOADED / 2);
         const requiredChunks = new Set();
+        pendingChunks = [];
         
         for (let x = currentChunkX - halfChunks; x <= currentChunkX + halfChunks; x++) {
             for (let z = currentChunkZ - halfChunks; z <= currentChunkZ + halfChunks; z++) {
                 const chunkKey = `${x},${z}`;
                 requiredChunks.add(chunkKey);
                 
-                // Create chunk if it doesn't exist
+                // Queue chunk if it doesn't exist
                 if (!terrainChunks.has(chunkKey)) {
-                    const chunk = createTerrainChunk(x, z);
-                    terrainChunks.set(chunkKey, chunk);
-                    chunkGroup.add(chunk);
+                    pendingChunks.push({ x, z, chunkKey });
                 }
             }
         }
@@ -479,9 +478,17 @@ export function updateTerrain(airplane, noiseOffset, plane) {
                 terrainChunks.delete(chunkKey);
             }
         }
-        
-        // Update chunk edges if visible
-        if (chunkEdgesVisible) {
+    }
+
+    // Build one queued chunk per frame
+    if (pendingChunks.length > 0) {
+        const { x, z, chunkKey } = pendingChunks.shift();
+        const chunk = createTerrainChunk(x, z);
+        terrainChunks.set(chunkKey, chunk);
+        chunkGroup.add(chunk);
+
+        // Update chunk edges if visible, once the new chunks are all in
+        if (chunkEdgesVisible && pendingChunks.length === 0) {
             updateChunkEdges();
         }
     }

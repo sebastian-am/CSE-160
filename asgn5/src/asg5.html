@@ -236,6 +236,52 @@
         font-weight: bold;
       }
 
+      #loading {
+        position: fixed;
+        inset: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: lightblue;
+        color: white;
+        font-size: 24px;
+        text-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+        pointer-events: none;
+        z-index: 997;
+        transition: opacity 0.4s ease, visibility 0.4s;
+      }
+
+      #loading.done {
+        opacity: 0;
+        visibility: hidden;
+      }
+
+      #respawnPrompt {
+        position: fixed;
+        bottom: 12%;
+        left: 50%;
+        transform: translateX(-50%);
+        padding: 14px 24px;
+        border-radius: 15px;
+        background: rgba(0, 0, 0, 0.7);
+        color: white;
+        font-size: 20px;
+        opacity: 0;
+        visibility: hidden;
+        transition: opacity 0.4s ease;
+        pointer-events: none;
+        z-index: 998;
+      }
+
+      #respawnPrompt.visible {
+        opacity: 1;
+        visibility: visible;
+      }
+
+      #respawnPrompt b {
+        color: #EFC576;
+      }
+
       .menu-button {
         color: white;
         border: none;
@@ -254,6 +300,8 @@
       <span></span>
       <span></span>
     </div>
+    <div id="loading" role="status">Loading…</div>
+    <div id="respawnPrompt" role="status">Press <b>Space</b> to respawn</div>
     <div id="escapeMenu">
       <div id="toggleFog" class="menu-item">Toggle Fog</div>
       <div id="toggleAxis" class="menu-item">Toggle Axis</div>
@@ -276,6 +324,7 @@
             <p>A - Roll Left</p>
             <p>D - Roll Right</p>
             <p>F - Toggle Flashlight</p>
+            <p>Space (after a crash) - Respawn</p>
           </div>
           <div class="control-item">
             <h3>Camera Controls</h3>

@@ -13,6 +13,7 @@ import {
     handlePitch, 
     handleFlashlight, 
     applyRotations,
+    updatePropeller,
     maxRoll, 
     maxPitch, 
     moveSpeed,
@@ -25,13 +26,12 @@ import {
 } from './airplane.js';
 import { updateTerrain, createTerrainPlane, getAverageTerrainHeight, getMaxTerrainHeight, calculateTerrainHeight, findSafeSpawnLocation, toggleChunkEdges, updateChunkEdgesPosition, resetTerrainChunks } from './terrain.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { RenderPixelatedPass } from 'three/addons/postprocessing/RenderPixelatedPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { initializeClouds, updateClouds, resetClouds } from './clouds.js';
 import { updateTrail, clearTrail, fadeOutTrail } from './planeTrail.js';
 import { loadCompass, updateCompass } from './compass.js';
-import { createExplosion, updateExplosion, clearExplosion, getHasExploded, resetExplosion } from './explosion.js';
+import { createExplosion, updateExplosion, clearExplosion, getExplosionShake } from './explosion.js';
 
 //===============================================
 // Global Variables
@@ -49,13 +49,14 @@ import { createExplosion, updateExplosion, clearExplosion, getHasExploded, reset
 /** @type {number} */ let speedMultiplier = 2.0;  // Default to 2x speed
 
 // Delta time tracking for smooth animations
-let lastTime = performance.now();
+let lastTime = 0;
 let frameCount = 0;
 
 // Spawn configuration
 const SAFE_SPAWN_HEIGHT = 31.25; // Desired clearance above terrain (250 / 8)
 
 // Game state
+/** @type {boolean} */ let isReady = false; // False behind the loading screen, until everything is loaded
 /** @type {boolean} */ let isExploded = false;
 /** @type {boolean} */ let isHitboxVisible = false; // Global hitbox visibility state
 
@@ -75,8 +76,10 @@ const SAFE_SPAWN_HEIGHT = 31.25; // Desired clearance above terrain (250 / 8)
     arrowRight: false
 };
 
-// Track if any key was just pressed (for respawn detection)
-let anyKeyPressed = false;
+// Respawn: Space only works once the prompt is showing, so a key that was already
+// being pressed during the crash can't skip the explosion
+const RESPAWN_PROMPT_DELAY = 1000; // Milliseconds after the crash
+let canRespawn = false;
 
 // Track if F key was just pressed (for flashlight toggle)
 let fKeyPressed = false;
@@ -144,13 +147,12 @@ function main() {
     clearTrail(scene);
     clearExplosion(scene);
     isExploded = false;
-    resetExplosion();
 
     // Create skybox
-    createSkybox(scene);
+    const skyboxLoaded = createSkybox(scene);
 
     // Load the compass
-    loadCompass(scene);
+    const compassLoaded = loadCompass(scene);
 
     // Renderer setup
     renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -162,9 +164,8 @@ function main() {
 
     // Post-processing setup
     composer = new EffectComposer(renderer);
-    composer.addPass(new RenderPass(scene, camera));
 
-    // Add pixel shader pass
+    // Add pixel shader pass (this one renders the scene itself)
     pixelPass = new RenderPixelatedPass(g_pixelSize, scene, camera);
     pixelPass.normalEdgeStrength = 0.3;
     pixelPass.depthEdgeStrength = 0.4;
@@ -209,8 +210,16 @@ function main() {
     }
 
     // Load the airplane model
-    loadAirplane(scene, camera, controls, noiseOffset, plane).then((airplane) => {
+    const airplaneLoaded = loadAirplane(scene, camera, controls, noiseOffset, plane).then((airplane) => {
         spawnAirplaneAtSafeHeight(airplane, noiseOffset, 'Spawned');
+    });
+
+    // Start flying once everything is loaded and has been drawn once. The first draw of each
+    // new thing is slow, so do it behind the loading screen instead of in the air
+    const nextFrame = () => new Promise(resolve => requestAnimationFrame(resolve));
+    Promise.all([skyboxLoaded, compassLoaded, airplaneLoaded]).then(nextFrame).then(nextFrame).then(() => {
+        isReady = true;
+        document.getElementById('loading').classList.add('done');
     });
 
     // Initialize clouds
@@ -453,34 +462,24 @@ function setupMenu(controls) {
 //===============================================
 // Animation and Rendering
 //===============================================
-function animate() {
+function animate(currentTime = performance.now()) {
     requestAnimationFrame(animate);
     
     // Increment frame counter for debug logging
     frameCount++;
     
-    // Calculate delta time for smooth animations
-    const currentTime = performance.now();
-    const deltaTime = Math.min((currentTime - lastTime) / 1000, 0.1); // Cap at 100ms to prevent large jumps
+    // Calculate delta time for smooth animations. currentTime is the browser's frame
+    // timestamp, which is steadier than reading the clock in here
+    const deltaTime = THREE.MathUtils.clamp((currentTime - lastTime) / 1000, 0, 0.1); // Cap at 100ms to prevent large jumps
     lastTime = currentTime;
     
     if (controls) {
         controls.update();
     }
 
-    // Handle restart on ANY key press when dead (only when isExploded is true)
-    if (anyKeyPressed && isExploded) {
-        // Reload page to fully regenerate everything
-        location.reload();
-        return;
-    }
-    
-    // Reset anyKeyPressed flag after checking (consumes the key press)
-    anyKeyPressed = false;
-
     // Update terrain if airplane is loaded
     const airplane = scene.getObjectByName('airplane');
-    if (airplane && !isExploded) {
+    if (airplane && isReady && !isExploded) {
         // Combine WASD and arrow keys for unified control
         const combinedKeyStates = {
             w: keyStates.w || keyStates.arrowUp,
@@ -504,6 +503,7 @@ function animate() {
         
         // Apply all rotations to the airplane
         applyRotations(airplane, getCurrentRoll(), getCurrentPitch(), getCurrentYaw());
+        updatePropeller(airplane, speedMultiplier, deltaTime);
         
         handleFlashlight(airplane, combinedKeyStates, scene.userData.lights);
         
@@ -511,7 +511,7 @@ function animate() {
         fKeyPressed = combinedKeyStates.fPressed;
 
         // Update terrain first so noiseOffset is current for collision detection
-        updateTerrain(airplane, noiseOffset, plane);
+        updateTerrain(airplane, noiseOffset, deltaTime);
         
         // Update chunk edges position if visible
         updateChunkEdgesPosition();
@@ -676,15 +676,16 @@ function animate() {
             // Trigger explosion
             isExploded = true;
             // Create explosion lower (below plane center) for more grounded effect
-            createExplosion(scene, 0, airplane.position.y - 0.5, 0);
+            createExplosion(scene, 0, airplane.position.y - 0.5, 0, noiseOffset);
+            setTimeout(showRespawnPrompt, RESPAWN_PROMPT_DELAY);
             
             // Fade out trail
             fadeOutTrail();
             
-            // Turn off spotlight
+            // Turn off spotlight (by intensity: hiding a light makes every material recompile,
+            // which would freeze the first frame of the explosion)
             const lights = scene.userData.lights;
             if (lights && lights.spotlight) {
-                lights.spotlight.visible = false;
                 lights.spotlight.intensity = 0;
             }
             
@@ -696,11 +697,6 @@ function animate() {
                     child.visible = false;
                 }
             });
-        }
-        
-        // Update trail even when exploded (so it can fade out)
-        if (isExploded) {
-            updateTrail(scene, airplane, noiseOffset);
         }
         
         if (!isExploded) {
@@ -762,8 +758,15 @@ function animate() {
         }
     }
     
-    // Update explosion particles
-    updateExplosion(scene, noiseOffset);
+    // Update explosion particles, and let the smoke trail finish fading out
+    if (isExploded) {
+        updateExplosion(deltaTime);
+        updateTrail(scene, airplane, noiseOffset);
+    }
+
+    // Shake the camera for this frame only, so the player's view ends up where it was
+    const shake = getExplosionShake();
+    camera.position.add(shake);
 
     // Update compass position and rotation
     updateCompass();
@@ -782,6 +785,8 @@ function animate() {
             renderer.render(scene, camera);
         }
     }
+
+    camera.position.sub(shake);
 }
 
 //===============================================
@@ -807,14 +812,28 @@ window.addEventListener('resize', () => {
     }
 });
 
+// The browser never sends a key release if the window loses focus while the key is
+// down, which left the plane tilted instead of returning to level
+function releaseAllKeys() {
+    Object.keys(keyStates).forEach(key => { keyStates[key] = false; });
+    fKeyPressed = false;
+}
+window.addEventListener('blur', releaseAllKeys);
+
+function showRespawnPrompt() {
+    document.getElementById('respawnPrompt').classList.add('visible');
+    canRespawn = true;
+}
+
 // Update key handlers
 function onKeyDown(event) {
-    // If dead, mark that any key was pressed (for respawn) and prevent other functions
+    // If dead, only a fresh press of Space does anything (Escape still opens the menu)
     if (isExploded) {
-        // Ignore Escape key (still allow menu)
-        if (event.key !== 'Escape') {
-            anyKeyPressed = true;
+        if (event.key === ' ') {
             event.preventDefault(); // Prevent default behavior
+            if (canRespawn && !event.repeat) {
+                location.reload(); // Reload page to fully regenerate everything
+            }
         }
         return; // Don't process other key functions when dead
     }
@@ -861,6 +880,9 @@ function onKeyUp(event) {
         return;
     }
     
+    // macOS also skips key releases while Cmd is held
+    if (event.key === 'Meta') releaseAllKeys();
+
     const key = event.key.toLowerCase();
     switch(key) {
         case 'w': keyStates.w = false; break;

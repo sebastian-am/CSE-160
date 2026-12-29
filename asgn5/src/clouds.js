@@ -132,6 +132,10 @@ export function updateClouds(scene, noiseOffset) {
 
         if (distance > CLOUD_CONFIG.DESPAWN_DISTANCE) {
             scene.remove(cloud);
+            cloud.children.forEach(part => {
+                part.geometry.dispose();
+                part.material.dispose();
+            });
             return;
         }
     });

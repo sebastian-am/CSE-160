@@ -7,9 +7,7 @@ import { createNoise2D } from 'https://cdn.skypack.dev/simplex-noise';
 /** @type {Array<THREE.Mesh>} */ let trailParticles = [];  // Array to track active trail particles
 /** @type {number} */ let lastSpawnTime = 0;    // Track last spawn time
 /** @type {Object} */ let lastNoiseOffset = { x: 0, z: 0 };  // Track last offset for smooth movement
-/** @type {boolean} */ let isFadingOut = false;  // Track if trail is fading out
-/** @type {number} */ let fadeOutStartTime = 0;  // When fade-out started
-const FADE_OUT_DURATION = 1000;  // How long to fade out (ms)
+/** @type {boolean} */ let isFadingOut = false;  // True after a crash: no new puffs, the rest age out
 
 // Constants and Configuration
 const TRAIL_CONFIG = {
@@ -50,9 +48,13 @@ const createNoiseTexture = () => {
     texture.needsUpdate = true;
     return texture;
 };
+// Shared by every particle: making new ones per puff was slow and filled up GPU memory
+const particleGeometry = new THREE.BoxGeometry(1, 1, 1);
+const noiseTextures = Array.from({ length: 8 }, createNoiseTexture);
+const randomNoiseTexture = () => noiseTextures[Math.floor(Math.random() * noiseTextures.length)];
+
 function createTrailParticle(x, y, z) {
     const size = Math.random() * (TRAIL_CONFIG.SIZE.max - TRAIL_CONFIG.SIZE.min) + TRAIL_CONFIG.SIZE.min;
-    const geometry = new THREE.BoxGeometry(size, size, size);
     const material = new THREE.MeshStandardMaterial({
         color: TRAIL_CONFIG.COLOR,
         transparent: true,
@@ -60,11 +62,12 @@ function createTrailParticle(x, y, z) {
         roughness: 0.7,
         metalness: 0.2,
         depthWrite: false,
-        map: createNoiseTexture(),
-        alphaMap: createNoiseTexture()
+        map: randomNoiseTexture(),
+        alphaMap: randomNoiseTexture()
     });
 
-    const particle = new THREE.Mesh(geometry, material);
+    const particle = new THREE.Mesh(particleGeometry, material);
+    particle.scale.setScalar(size);
     particle.position.set(x, y, z);
     particle.userData = { createdAt: Date.now() };
     return particle;
@@ -78,16 +81,6 @@ export function updateTrail(scene, airplane, noiseOffset) {
 
     const currentTime = Date.now();
     
-    // Debug: log if we're updating trail while fading out
-    if (isFadingOut && trailParticles.length > 0) {
-        const fadeOutAge = currentTime - fadeOutStartTime;
-        if (Math.floor(fadeOutAge / 500) !== Math.floor((fadeOutAge - 16) / 500)) {
-            const firstParticle = trailParticles[trailParticles.length - 1];
-            const opacity = firstParticle ? firstParticle.material.opacity : 'N/A';
-            console.log(`[Trail Update] Fading out: age=${fadeOutAge.toFixed(0)}ms, particles=${trailParticles.length}, firstOpacity=${opacity}`);
-        }
-    }
-
     // Calculate the change in offset
     const deltaX = noiseOffset.x - lastNoiseOffset.x;
     const deltaZ = noiseOffset.z - lastNoiseOffset.z;
@@ -139,23 +132,16 @@ export function updateTrail(scene, airplane, noiseOffset) {
         const age = currentTime - particle.userData.createdAt;
         const lifetimeRatio = age / TRAIL_CONFIG.LIFETIME;
         
-        // Use the same fade logic that works when flying
-        // When isFadingOut is true, particles have been set to start at FADE_START
-        // so they immediately begin fading using the normal lifetime fade
         if (lifetimeRatio > TRAIL_CONFIG.FADE_START) {
             const newOpacity = 0.8 * (1 - lifetimeRatio) / (1 - TRAIL_CONFIG.FADE_START);
             particle.material.opacity = newOpacity;
             particle.material.transparent = true;
-            
-            // Debug: log first particle's fade progress
-            if (isFadingOut && index === trailParticles.length - 1 && Math.floor(age / 200) !== Math.floor((age - 16) / 200)) {
-                console.log(`Trail fading: age=${age.toFixed(0)}, ratio=${lifetimeRatio.toFixed(3)}, opacity=${newOpacity.toFixed(3)}`);
-            }
         }
         
         // Remove old particles based on normal lifetime
         if (age > TRAIL_CONFIG.LIFETIME) {
             scene.remove(particle);
+            particle.material.dispose();
             trailParticles.splice(index, 1);
             continue; // Skip movement updates for removed particles
         }
@@ -169,36 +155,14 @@ export function updateTrail(scene, airplane, noiseOffset) {
     }
 }
 
-// Start fading out the trail (called when plane crashes)
-// Uses the same lifetime-based fade mechanism that works when flying
+// Stop the trail (called when plane crashes). The puffs already in the air keep their real
+// ages, so they disappear one by one from the oldest to the newest, same as when flying
 export function fadeOutTrail() {
-    if (trailParticles.length === 0) {
-        console.log('No trail particles to fade out');
-        return;
-    }
     isFadingOut = true;
-    const currentTime = Date.now();
-    
-    // Set all particles to be at FADE_START (70% of lifetime) so they immediately start fading
-    // This uses the same fade mechanism that works when flying
-    trailParticles.forEach(particle => {
-        // Set the particle's "createdAt" time so it's already at FADE_START
-        // This makes it immediately start fading using the normal fade logic
-        const targetAge = TRAIL_CONFIG.LIFETIME * TRAIL_CONFIG.FADE_START;
-        particle.userData.createdAt = currentTime - targetAge;
-        
-        // Debug: verify the setup
-        const age = currentTime - particle.userData.createdAt;
-        const lifetimeRatio = age / TRAIL_CONFIG.LIFETIME;
-        console.log(`Particle fade setup: age=${age.toFixed(0)}, ratio=${lifetimeRatio.toFixed(3)}, should fade=${lifetimeRatio > TRAIL_CONFIG.FADE_START}`);
-    });
-    
-    console.log(`Fading out ${trailParticles.length} trail particles using lifetime fade`);
 }
 
 export function clearTrail(scene) {
     trailParticles.forEach(particle => scene.remove(particle));
     trailParticles = [];
     isFadingOut = false;
-    fadeOutStartTime = 0;
 } 

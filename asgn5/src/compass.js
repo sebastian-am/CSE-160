@@ -62,12 +62,14 @@ export function loadCompass(sceneRef) {
                     undefined,
                     (error) => {
                         console.error("Error loading needle GLB:", error);
+                        resolve(null);
                     }
                 );
             },
             undefined,
             (error) => {
                 console.error("Error loading body GLB:", error);
+                resolve(null);
             }
         );
     });

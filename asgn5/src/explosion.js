@@ -1,372 +1,371 @@
 import * as THREE from 'three';
+import { calculateTerrainHeight } from './terrain.js';
 
 //===============================================
-// Global Variables
+// Configuration (sizes in world units, times in seconds)
 //===============================================
-/** @type {Array<THREE.Mesh>} */ let explosionParticles = [];
-/** @type {boolean} */ let hasExploded = false;
-/** @type {Object} */ let explosionState = {
-    startTime: 0,
-    centerX: 0,
-    centerY: 0,
-    centerZ: 0,
-    spawnedLayers: 0,
-    maxLayers: 5
-};
+const MAX_VOXELS = 600;
 
-// Explosion Configuration
 const EXPLOSION_CONFIG = {
-    SMOKE_PARTICLES: 25,        // Increased for more dark smoke on outside
-    RED_PARTICLES: 10,          // Increased for more center glow
-    ARC_PARTICLES: 12,          // Number of arcing particles
-    LIFETIME: 8000,             // Much longer lifetime before fading (ms)
-    SMOKE: {
-        SIZE: 1.0,  // Smaller voxels for better scale relative to plane
-        COLOR: 0x1a1a1a,        // Darker smoke
-        SPEED: { min: 0.01, max: 0.04 }, // Slower outward movement
-        RISE_SPEED: 0.03,       // Very slow continuous rise
-        VELOCITY_DECAY: 0.98,   // Slower decay so particles keep rising
-        VOXEL_SPACING: 1.0,     // Spacing = size (touching, not overlapping)
-        LAYER_SPAWN_INTERVAL: 200  // Slower expansion - spawn new layer every 200ms
-    },
-    RED: {
-        SIZE: 0.8,  // Smaller red voxels
-        COLOR: 0xFF3300,        // More orange-red
-        SPEED: { min: 0.01, max: 0.04 }, // Slower speed
-        EMISSIVE: 0xFF4400,     // Glow color
-        EMISSIVE_INTENSITY: 5.0, // Even stronger glow to be more visible
-        VOXEL_SPACING: 0.8      // Spacing = size (touching, not overlapping)
-    },
-    ARC: {
-        SIZE: { min: 0.2, max: 0.4 },
-        COLOR: 0xFFAA00,
-        SPEED: { min: 0.8, max: 1.5 },
-        ARC_HEIGHT: 3.0,
-        GRAVITY: 0.02
-    }
+    FIREBALL: { COUNT: 60, SPEED: [5, 14], SIZE: [0.5, 1.35], COOL: [0.5, 1.1], LIFE: [2.2, 4.2], DRAG: 4 },
+    // Smaller blasts that go off just after the main one
+    SECONDARY: { DELAYS: [0.16, 0.34, 0.6], COUNT: 14, OFFSET: 1.8, SPEED: [3, 9], SIZE: [0.4, 1.0] },
+    SPARKS: { COUNT: 45, SPEED: [12, 30], SIZE: [0.08, 0.18], LIFE: [0.4, 1.1], GRAVITY: 16 },
+    DEBRIS: { COUNT: 22, BURNING: 9, SPEED: [7, 17], GRAVITY: 15, SPIN: 14, BOUNCE: 0.35, BURN_TIME: 1.6 },
+    DUST: { COUNT: 30, SPEED: [11, 16], SIZE: [0.35, 0.8], LIFE: [0.7, 1.4], DRAG: 3 },
+    WRECK_FIRE_INTERVAL: 0.07,  // Time between flames from the burning wreck
+    LIGHT: { FLASH: 2600, FLASH_FADE: 7, FIRE: 160, HEIGHT: 2.5 },
+    SHAKE: { AMOUNT: 0.45, FADE: 5 }
 };
 
-// Helper function to create explosion particle
-function createExplosionParticle(x, y, z, type, config) {
-    // Use fixed size for voxel grid (no randomization for clean voxel look)
-    const size = config.SIZE;
-    
-    // Use cubes (voxels) - positioned in grid so they touch but don't overlap
-    const geometry = new THREE.BoxGeometry(size, size, size);
-    
-    // Create material with type-specific properties
-    const materialProps = {
-        color: config.COLOR,
-        transparent: true,
-        opacity: type === 'smoke' ? 0.8 : 0.9,  // Higher opacity for voxel connections
-        roughness: 0.8,
-        metalness: 0.1,
-        depthWrite: false
-    };
-    
-    // Add glow/emissive for red particles
-    if (type === 'red' && config.EMISSIVE) {
-        materialProps.emissive = new THREE.Color(config.EMISSIVE);
-        materialProps.emissiveIntensity = config.EMISSIVE_INTENSITY || 1.0;
-        // Make red particles fully opaque and brighter
-        materialProps.opacity = 1.0;
-        materialProps.roughness = 0.3; // Less rough for more glow
-    }
-    
-    const material = new THREE.MeshStandardMaterial(materialProps);
+// Fire cools through these colors, then turns into smoke. Values above 1 are what makes
+// it glow, since the scene lights are dim
+const FIRE_COLORS = [
+    { at: 0.0, color: new THREE.Color(14, 12, 8) },     // White hot
+    { at: 0.15, color: new THREE.Color(12, 7, 1.2) },   // Yellow
+    { at: 0.45, color: new THREE.Color(8, 2.2, 0.2) },  // Orange
+    { at: 0.8, color: new THREE.Color(2.4, 0.3, 0.06) } // Red
+];
+const DUST_COLOR = new THREE.Color(0.42, 0.38, 0.33);
+const DEBRIS_COLORS = [0xc8421a, 0xc8421a, 0xa03012, 0x2b2b2b, 0xd8d2c4].map(c => new THREE.Color(c));
 
-    const particle = new THREE.Mesh(geometry, material);
-    particle.position.set(x, y, z);
-    
-    // Random velocity based on type
-    let velocity;
-    if (type === 'smoke') {
-        // Smoke puffs out very slowly and rises - minimal initial velocity
-        const angle = Math.random() * Math.PI * 2;
-        const speed = Math.random() * (config.SPEED.max - config.SPEED.min) + config.SPEED.min;
-        // Very minimal horizontal movement - expansion comes from new voxels, not velocity
-        velocity = new THREE.Vector3(
-            Math.cos(angle) * speed * 0.05,  // Even slower horizontal
-            config.RISE_SPEED + Math.random() * 0.02,  // Very slow rise
-            Math.sin(angle) * speed * 0.05
-        );
-    } else if (type === 'red') {
-        // Red voxels flow with the explosion (same movement as smoke)
-        const angle = Math.random() * Math.PI * 2;
-        const speed = Math.random() * (config.SPEED.max - config.SPEED.min) + config.SPEED.min;
-        // Same slow movement as smoke so they flow together
-        velocity = new THREE.Vector3(
-            Math.cos(angle) * speed * 0.05,  // Even slower horizontal
-            EXPLOSION_CONFIG.SMOKE.RISE_SPEED + Math.random() * 0.02,  // Same very slow rise as smoke
-            Math.sin(angle) * speed * 0.05
-        );
-    } else { // arc
-        // Arcing particles with gravity
-        const angle = Math.random() * Math.PI * 2;
-        const speed = Math.random() * (config.SPEED.max - config.SPEED.min) + config.SPEED.min;
-        const upwardSpeed = speed * 0.8;
-        velocity = new THREE.Vector3(
-            Math.cos(angle) * speed,
-            upwardSpeed,
-            Math.sin(angle) * speed
-        );
-    }
-    
-    particle.userData = {
-        type: type,
-        velocity: velocity,
-        createdAt: Date.now(),
-        initialY: y,
-        initialSize: size
-    };
-    
-    return particle;
+//===============================================
+// State
+//===============================================
+/** @type {Array} */ let voxels = [];  // Every live piece: fire, smoke, sparks, dust and debris
+/** @type {THREE.InstancedMesh} */ let voxelMesh = null;  // Draws all of them in one call
+/** @type {THREE.PointLight} */ let blastLight = null;
+/** @type {boolean} */ let hasExploded = false;
+/** @type {number} */ let explosionTime = 0;
+/** @type {number} */ let nextWreckFlame = 0;
+const origin = new THREE.Vector3();
+const groundNormal = new THREE.Vector3(0, 1, 0);
+const worldOffset = { x: 0, y: 0, z: 0 };
+const shakeOffset = new THREE.Vector3();
+
+// Reused every frame
+const dummy = new THREE.Object3D();
+const color = new THREE.Color();
+const normal = new THREE.Vector3();
+
+//===============================================
+// Helpers
+//===============================================
+const random = ([min, max]) => min + Math.random() * (max - min);
+const spread = (amount) => (Math.random() - 0.5) * 2 * amount;
+
+// Terrain height as it appears in the scene, where the plane sits at the origin
+function groundHeight(x, z) {
+    return calculateTerrainHeight(x + worldOffset.x, z + worldOffset.z, { x: 0, z: 0 }) - worldOffset.y;
 }
 
-// Helper function to spawn voxels in an organic layer (mushroom-cloud shape)
-function spawnVoxelLayer(scene, centerX, centerY, centerZ, layer, type, config, includeRed = false) {
-    const spacing = config.VOXEL_SPACING;
-    // Smaller base radius for better scale
-    const baseRadius = layer * spacing * 0.8;
-    
-    // Create organic mushroom-cloud shape - wider at bottom, narrower at top
-    // Start lower for more grounded explosion
-    const layerHeight = (layer - 1) * spacing * 0.5; // Start from below center, slower vertical growth
-    // Taper more aggressively for mushroom shape
-    const heightFactor = 1.0 - (layerHeight * 0.15);
-    const radiusMultiplier = Math.max(0.4, heightFactor); // Bottom wider, top narrower
-    
-    // Spawn voxels in a spherical shell with organic variation
-    const voxelsPerLayer = 8 + layer * 3; // Fewer voxels for smaller scale
-    for (let i = 0; i < voxelsPerLayer; i++) {
-        // Spherical coordinates with variation for organic shape
-        const u = Math.random();
-        const v = Math.random();
-        const theta = u * 2.0 * Math.PI;  // Azimuth angle
-        const phi = Math.acos(2.0 * v - 1.0);  // Polar angle
-        
-        // More organic variation - irregular lobes and tendrils
-        const radiusVariation = 0.5 + Math.random() * 0.8; // 0.5 to 1.3 for more irregularity
-        const radius = baseRadius * radiusMultiplier * radiusVariation;
-        
-        // Calculate position with more organic vertical distribution
-        const verticalVariation = (Math.random() - 0.5) * spacing * 0.8;
-        const offsetX = radius * Math.sin(phi) * Math.cos(theta);
-        const offsetY = layerHeight + verticalVariation;
-        const offsetZ = radius * Math.sin(phi) * Math.sin(theta);
-        
-        // Snap to voxel grid (so cubes align properly)
-        const voxelX = Math.round(offsetX / spacing) * spacing;
-        const voxelY = Math.round(offsetY / spacing) * spacing;
-        const voxelZ = Math.round(offsetZ / spacing) * spacing;
-        
-        const particle = createExplosionParticle(
-            centerX + voxelX,
-            centerY + voxelY,
-            centerZ + voxelZ,
-            type,
-            config
+function getGroundNormal(x, z, target) {
+    const step = 1;
+    return target.set(
+        groundHeight(x - step, z) - groundHeight(x + step, z),
+        step * 2,
+        groundHeight(x, z - step) - groundHeight(x, z + step)
+    ).normalize();
+}
+
+// Random direction pointing away from the ground, so nothing launches into a mountainside
+function blastDirection() {
+    const direction = new THREE.Vector3().randomDirection();
+    const facing = direction.dot(groundNormal);
+    if (facing < 0) direction.addScaledVector(groundNormal, -2 * facing);
+    return direction;
+}
+
+function addVoxel(options) {
+    if (voxels.length >= MAX_VOXELS) return;
+    voxels.push({
+        kind: 'fire',
+        velocity: new THREE.Vector3(),
+        rotation: new THREE.Vector3(spread(Math.PI), spread(Math.PI), spread(Math.PI)),
+        spin: new THREE.Vector3(spread(2), spread(2), spread(2)),
+        size: new THREE.Vector3(1, 1, 1),
+        age: 0,       // Negative age = waiting to go off
+        life: 1,
+        drag: 0,
+        gravity: 0,   // Negative = rises
+        ...options
+    });
+}
+
+// startHeat skips ahead in FIRE_COLORS: 0 is a white-hot blast, higher is an ordinary flame
+function addFire(position, velocity, { size, cool, life, drag = 3, rise = 5, delay = 0, startHeat = 0 }) {
+    const smokeShade = 0.1 + Math.random() * 0.14;
+    addVoxel({
+        position, velocity, cool, life, drag, startHeat,
+        gravity: -rise,
+        age: -delay,
+        size: new THREE.Vector3(size, size, size),
+        smoke: new THREE.Color(smokeShade, smokeShade * 0.96, smokeShade * 0.93)
+    });
+}
+
+//===============================================
+// Spawning
+//===============================================
+function spawnFireball(center, count, speed, size, delay = 0) {
+    const { COOL, LIFE, DRAG } = EXPLOSION_CONFIG.FIREBALL;
+    for (let i = 0; i < count; i++) {
+        const direction = blastDirection();
+        // Slower pieces stay in the middle, so make those the biggest and hottest
+        const push = Math.random();
+        addFire(
+            center.clone().addScaledVector(direction, 0.3),
+            direction.multiplyScalar(speed[0] + push * (speed[1] - speed[0])),
+            {
+                size: size[1] - push * (size[1] - size[0]),
+                cool: random(COOL) * (1.2 - push * 0.4),
+                life: random(LIFE),
+                drag: DRAG,
+                rise: 5 + Math.random() * 5,
+                delay
+            }
         );
-        scene.add(particle);
-        explosionParticles.push(particle);
-        
-        // Spawn red particles in inner layers (core of explosion)
-        if (includeRed && layer <= 2 && Math.random() < 0.3) {
-            // Spawn red voxels near the core of smoke layers
-            const redOffsetX = voxelX * 0.3; // Closer to center
-            const redOffsetY = voxelY * 0.3;
-            const redOffsetZ = voxelZ * 0.3;
-            
-            const redParticle = createExplosionParticle(
-                centerX + redOffsetX,
-                centerY + redOffsetY,
-                centerZ + redOffsetZ,
-                'red',
-                EXPLOSION_CONFIG.RED
-            );
-            scene.add(redParticle);
-            explosionParticles.push(redParticle);
-        }
+    }
+}
+
+function spawnSparks() {
+    const { COUNT, SPEED, SIZE, LIFE, GRAVITY } = EXPLOSION_CONFIG.SPARKS;
+    for (let i = 0; i < COUNT; i++) {
+        const size = random(SIZE);
+        addVoxel({
+            kind: 'spark',
+            position: origin.clone(),
+            velocity: blastDirection().multiplyScalar(random(SPEED)),
+            size: new THREE.Vector3(size, size, size * 6),  // Long streaks along the flight path
+            life: random(LIFE),
+            drag: 1.2,
+            gravity: GRAVITY
+        });
+    }
+}
+
+function spawnDebris() {
+    const { COUNT, BURNING, SPEED, GRAVITY, SPIN } = EXPLOSION_CONFIG.DEBRIS;
+    for (let i = 0; i < COUNT; i++) {
+        const velocity = blastDirection().multiplyScalar(random(SPEED));
+        velocity.y += 4;
+        addVoxel({
+            kind: 'debris',
+            position: origin.clone(),
+            velocity,
+            // Flat planks and chunks, like broken wings and fuselage
+            size: new THREE.Vector3(random([0.2, 0.9]), random([0.06, 0.22]), random([0.15, 0.45])),
+            spin: new THREE.Vector3(spread(SPIN), spread(SPIN), spread(SPIN)),
+            color: DEBRIS_COLORS[Math.floor(Math.random() * DEBRIS_COLORS.length)],
+            burning: i < BURNING,
+            nextFlame: 0,
+            life: Infinity,
+            drag: 0.25,
+            gravity: GRAVITY
+        });
+    }
+}
+
+// Ring of dust racing outward along the ground
+function spawnDust() {
+    const { COUNT, SPEED, SIZE, LIFE, DRAG } = EXPLOSION_CONFIG.DUST;
+    for (let i = 0; i < COUNT; i++) {
+        const angle = (i / COUNT) * Math.PI * 2 + spread(0.1);
+        const speed = random(SPEED);
+        const size = random(SIZE);
+        addVoxel({
+            kind: 'dust',
+            position: origin.clone(),
+            velocity: new THREE.Vector3(Math.cos(angle) * speed, 0, Math.sin(angle) * speed),
+            size: new THREE.Vector3(size, size, size),
+            life: random(LIFE),
+            drag: DRAG
+        });
     }
 }
 
 // Create explosion at position
-export function createExplosion(scene, x, y, z) {
+export function createExplosion(scene, x, y, z, noiseOffset) {
     if (hasExploded) return; // Prevent multiple explosions
-    
     hasExploded = true;
-    const currentTime = Date.now();
-    
-    // Initialize explosion state
-    explosionState.startTime = currentTime;
-    explosionState.centerX = x;
-    explosionState.centerY = y;
-    explosionState.centerZ = z;
-    explosionState.spawnedLayers = 0;
-    
-    // Spawn initial core: red voxels at center in a compact cluster
-    const redSpacing = EXPLOSION_CONFIG.RED.VOXEL_SPACING;
-    // Create a dense cluster of red voxels at the very center
-    // Spawn in a small 2x2x2 grid at exact center for guaranteed visibility
-    const redGridSize = 2;
-    for (let i = 0; i < redGridSize; i++) {
-        for (let j = 0; j < redGridSize; j++) {
-            for (let k = 0; k < redGridSize; k++) {
-                const gridX = (i - redGridSize / 2 + 0.5) * redSpacing;
-                const gridY = (j - redGridSize / 2 + 0.5) * redSpacing;
-                const gridZ = (k - redGridSize / 2 + 0.5) * redSpacing;
-                
-                const particle = createExplosionParticle(
-                    x + gridX,
-                    y + gridY,
-                    z + gridZ,
-                    'red',
-                    EXPLOSION_CONFIG.RED
-                );
-                scene.add(particle);
-                explosionParticles.push(particle);
-            }
+    explosionTime = 0;
+    nextWreckFlame = 0.5;
+    Object.assign(worldOffset, noiseOffset);
+
+    origin.set(x, Math.max(y, groundHeight(x, z) + 0.3), z);
+    getGroundNormal(x, z, groundNormal);
+    blastLight.position.copy(origin).addScaledVector(groundNormal, EXPLOSION_CONFIG.LIGHT.HEIGHT);
+
+    const { FIREBALL, SECONDARY } = EXPLOSION_CONFIG;
+    spawnFireball(origin, FIREBALL.COUNT, FIREBALL.SPEED, FIREBALL.SIZE);
+    SECONDARY.DELAYS.forEach(delay => {
+        const center = origin.clone().addScaledVector(blastDirection(), SECONDARY.OFFSET);
+        spawnFireball(center, SECONDARY.COUNT, SECONDARY.SPEED, SECONDARY.SIZE, delay);
+    });
+    spawnSparks();
+    spawnDebris();
+    spawnDust();
+}
+
+//===============================================
+// Updating
+//===============================================
+function moveVoxel(voxel, deltaTime) {
+    if (voxel.settled) return;
+
+    voxel.velocity.y -= voxel.gravity * deltaTime;
+    voxel.velocity.multiplyScalar(Math.exp(-voxel.drag * deltaTime));
+    voxel.position.addScaledVector(voxel.velocity, deltaTime);
+    voxel.rotation.addScaledVector(voxel.spin, deltaTime);
+
+    if (voxel.kind === 'dust') {
+        voxel.position.y = groundHeight(voxel.position.x, voxel.position.z) + voxel.size.y * 0.4;
+    } else if (voxel.kind === 'debris') {
+        bounceDebris(voxel);
+    }
+}
+
+function bounceDebris(voxel) {
+    const ground = groundHeight(voxel.position.x, voxel.position.z) + voxel.size.y / 2;
+    if (voxel.position.y > ground) return;
+
+    voxel.position.y = ground;
+    getGroundNormal(voxel.position.x, voxel.position.z, normal);
+    const impact = voxel.velocity.dot(normal);
+    if (impact < 0) {
+        voxel.velocity.addScaledVector(normal, -(1 + EXPLOSION_CONFIG.DEBRIS.BOUNCE) * impact);
+        voxel.velocity.multiplyScalar(0.65);
+        voxel.spin.multiplyScalar(0.55);
+    }
+    voxel.settled = voxel.velocity.length() < 1;
+}
+
+// Burning debris leaves a streak of fire that turns to smoke behind it
+function trailFire(voxel) {
+    if (!voxel.burning || voxel.age < voxel.nextFlame || voxel.age > EXPLOSION_CONFIG.DEBRIS.BURN_TIME) return;
+    voxel.nextFlame = voxel.age + 0.04;
+    addFire(voxel.position.clone(), voxel.velocity.clone().multiplyScalar(0.15), {
+        size: random([0.18, 0.42]), cool: random([0.2, 0.4]), life: random([0.6, 1.2]), rise: 4, startHeat: 0.15
+    });
+}
+
+// The wreck keeps burning until the player respawns
+function burnWreck() {
+    while (explosionTime > nextWreckFlame) {
+        nextWreckFlame += EXPLOSION_CONFIG.WRECK_FIRE_INTERVAL;
+        const position = origin.clone();
+        position.x += spread(0.6);
+        position.z += spread(0.6);
+        position.y = groundHeight(position.x, position.z) + 0.1;
+        addFire(position, new THREE.Vector3(spread(0.6), 1.5, spread(0.6)), {
+            size: random([0.35, 0.85]), cool: random([0.5, 0.9]), life: random([1.8, 3.2]), drag: 2, rise: random([4, 7]),
+            startHeat: 0.25
+        });
+    }
+}
+
+// How big a piece is at its current age: pops up fast, shrinks away at the end
+function getScale(voxel) {
+    if (voxel.kind === 'debris') return 1;
+    const progress = voxel.age / voxel.life;
+    if (voxel.kind === 'spark') return 1 - progress;
+    const grow = Math.min(voxel.age / 0.12, 1);
+    const shrink = Math.min((1 - progress) / 0.55, 1);
+    return (0.25 + 0.75 * grow) * shrink;
+}
+
+function getColor(voxel, target) {
+    if (voxel.kind === 'debris') return target.copy(voxel.color);
+    if (voxel.kind === 'dust') return target.copy(DUST_COLOR);
+    if (voxel.kind === 'spark') return target.copy(FIRE_COLORS[1].color);
+
+    const heat = voxel.startHeat + voxel.age / voxel.cool;
+    if (heat >= 1) return target.copy(voxel.smoke);
+    for (let i = FIRE_COLORS.length - 1; i >= 0; i--) {
+        const from = FIRE_COLORS[i];
+        if (heat < from.at) continue;
+        const to = FIRE_COLORS[i + 1] || { at: 1, color: voxel.smoke };
+        return target.lerpColors(from.color, to.color, (heat - from.at) / (to.at - from.at));
+    }
+    return target;
+}
+
+function drawVoxels() {
+    let count = 0;
+    for (const voxel of voxels) {
+        if (voxel.age < 0) continue;
+        dummy.position.copy(voxel.position);
+        if (voxel.kind === 'spark') {
+            dummy.lookAt(normal.copy(voxel.position).add(voxel.velocity));
+        } else {
+            dummy.rotation.set(voxel.rotation.x, voxel.rotation.y, voxel.rotation.z);
         }
+        dummy.scale.copy(voxel.size).multiplyScalar(Math.max(getScale(voxel), 0.001));
+        dummy.updateMatrix();
+        voxelMesh.setMatrixAt(count, dummy.matrix);
+        voxelMesh.setColorAt(count, getColor(voxel, color));
+        count++;
     }
-    
-    // Spawn first layer of smoke voxels immediately (base of explosion)
-    // Include red particles in inner layers for visible core
-    spawnVoxelLayer(scene, x, y, z, 1, 'smoke', EXPLOSION_CONFIG.SMOKE, true);
-    explosionState.spawnedLayers = 1;
-    
-    // Create arcing particles
-    for (let i = 0; i < EXPLOSION_CONFIG.ARC_PARTICLES; i++) {
-        const offsetX = (Math.random() - 0.5) * 1;
-        const offsetY = (Math.random() - 0.5) * 0.3;
-        const offsetZ = (Math.random() - 0.5) * 1;
-        const particle = createExplosionParticle(
-            x + offsetX,
-            y + offsetY,
-            z + offsetZ,
-            'arc',
-            EXPLOSION_CONFIG.ARC
-        );
-        scene.add(particle);
-        explosionParticles.push(particle);
-    }
+    voxelMesh.count = count;
+    voxelMesh.instanceMatrix.needsUpdate = true;
+    voxelMesh.instanceColor.needsUpdate = true;
+}
+
+function updateLightAndShake() {
+    const { LIGHT, SHAKE } = EXPLOSION_CONFIG;
+    const flash = LIGHT.FLASH * Math.exp(-LIGHT.FLASH_FADE * explosionTime);
+    const flicker = 0.75 + 0.25 * Math.sin(explosionTime * 23) * Math.sin(explosionTime * 9.7);
+    blastLight.intensity = flash + LIGHT.FIRE * flicker;
+
+    const shake = SHAKE.AMOUNT * Math.exp(-SHAKE.FADE * explosionTime);
+    shakeOffset.set(spread(shake), spread(shake), spread(shake));
 }
 
 // Update explosion particles
-export function updateExplosion(scene, noiseOffset) {
-    const currentTime = Date.now();
-    const deltaX = noiseOffset.x - (updateExplosion.lastNoiseOffset?.x || 0);
-    const deltaZ = noiseOffset.z - (updateExplosion.lastNoiseOffset?.z || 0);
-    const deltaY = (noiseOffset.y || 0) - (updateExplosion.lastNoiseOffset?.y || 0);
-    updateExplosion.lastNoiseOffset = { ...noiseOffset, y: noiseOffset.y || 0 };
-    
-    // Spawn new voxel layers over time to create expanding effect
-    if (hasExploded && explosionState.startTime) {
-        const explosionAge = currentTime - explosionState.startTime;
-        const layersToSpawn = Math.floor(explosionAge / EXPLOSION_CONFIG.SMOKE.LAYER_SPAWN_INTERVAL) + 1;
-        
-        // Spawn new layers as explosion expands
-        while (explosionState.spawnedLayers < layersToSpawn && explosionState.spawnedLayers < explosionState.maxLayers) {
-            explosionState.spawnedLayers++;
-            // Include red particles in first 2 layers (core)
-            const includeRed = explosionState.spawnedLayers <= 2;
-            spawnVoxelLayer(
-                scene, 
-                explosionState.centerX, 
-                explosionState.centerY, 
-                explosionState.centerZ,
-                explosionState.spawnedLayers,
-                'smoke',
-                EXPLOSION_CONFIG.SMOKE,
-                includeRed
-            );
-        }
+export function updateExplosion(deltaTime) {
+    if (!hasExploded) return;
+    explosionTime += deltaTime;
+
+    burnWreck();
+    for (const voxel of [...voxels]) {
+        voxel.age += deltaTime;
+        if (voxel.age < 0) continue;
+        moveVoxel(voxel, deltaTime);
+        trailFire(voxel);
     }
-    
-    for (let i = explosionParticles.length - 1; i >= 0; i--) {
-        const particle = explosionParticles[i];
-        const age = currentTime - particle.userData.createdAt;
-        const lifetimeRatio = age / EXPLOSION_CONFIG.LIFETIME;
-        
-        // Update position based on velocity and type
-        if (particle.userData.type === 'arc') {
-            // Apply gravity to arcing particles
-            particle.userData.velocity.y -= EXPLOSION_CONFIG.ARC.GRAVITY;
-        }
-        
-        particle.position.add(particle.userData.velocity);
-        
-        // Move with terrain (opposite direction)
-        particle.position.x -= deltaX;
-        particle.position.z -= deltaZ;
-        particle.position.y -= deltaY;
-        
-        // Fade out over 2 seconds, starting earlier (at 4 seconds, so fade from 4-6 seconds)
-        const fadeDuration = 2000; // 2 seconds fade duration (same as before)
-        const fadeStartTime = 4000; // Start fading at 4 seconds (sooner than before)
-        if (age > fadeStartTime) {
-            const fadeRatio = Math.min((age - fadeStartTime) / fadeDuration, 1.0); // Fade over 2 seconds
-            particle.material.opacity = 0.9 * (1 - fadeRatio);
-        } else {
-            particle.material.opacity = 0.9; // Full opacity until fade starts
-        }
-        
-        // Smoke and red voxels don't scale - expansion comes from new voxels
-        // Slow down velocity but ensure they keep slowly rising
-        if (particle.userData.type === 'smoke' || particle.userData.type === 'red') {
-            particle.userData.velocity.multiplyScalar(EXPLOSION_CONFIG.SMOKE.VELOCITY_DECAY);
-            
-            // Ensure minimum rise speed AFTER decay so particles never stop rising
-            const config = EXPLOSION_CONFIG.SMOKE;
-            if (particle.userData.velocity.y < config.RISE_SPEED * 0.2) {
-                particle.userData.velocity.y = config.RISE_SPEED * 0.2; // Minimum slow continuous rise
-            }
-        }
-        
-        // Red particles fade but maintain glow longer
-        if (particle.userData.type === 'red') {
-            // Maintain strong emissive intensity until fade starts
-            if (particle.material.emissive) {
-                const fadeDuration = 2000; // Same 2 second fade duration
-                const fadeStartTime = 4000; // Same fade timing as opacity (start at 4 seconds)
-                if (age > fadeStartTime) {
-                    const fadeRatio = Math.min((age - fadeStartTime) / fadeDuration, 1.0); // Fade over 2 seconds
-                    particle.material.emissiveIntensity = EXPLOSION_CONFIG.RED.EMISSIVE_INTENSITY * (1 - fadeRatio);
-                } else {
-                    particle.material.emissiveIntensity = EXPLOSION_CONFIG.RED.EMISSIVE_INTENSITY; // Full glow
-                }
-            }
-        }
-        
-        // Remove old particles
-        if (age > EXPLOSION_CONFIG.LIFETIME) {
-            scene.remove(particle);
-            explosionParticles.splice(i, 1);
-        }
-    }
+    voxels = voxels.filter(voxel => voxel.age < voxel.life);
+
+    drawVoxels();
+    updateLightAndShake();
 }
 
-// Clear explosion particles
+// Camera offset for this frame, zero when nothing has exploded
+export function getExplosionShake() {
+    return shakeOffset;
+}
+
+// Clear explosion particles. Also builds the mesh and light up front, so the game doesn't
+// stall on compiling them at the moment of the crash
 export function clearExplosion(scene) {
-    explosionParticles.forEach(particle => scene.remove(particle));
-    explosionParticles = [];
+    if (!voxelMesh) {
+        voxelMesh = new THREE.InstancedMesh(
+            new THREE.BoxGeometry(1, 1, 1),
+            new THREE.MeshLambertMaterial(),
+            MAX_VOXELS
+        );
+        voxelMesh.name = 'explosion';
+        voxelMesh.frustumCulled = false;
+        voxelMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+        voxelMesh.setColorAt(0, color.set(0xffffff));
+        blastLight = new THREE.PointLight(0xff9a40, 0, 70, 2);
+        scene.add(voxelMesh, blastLight);
+    }
+    voxels = [];
+    // Keep one invisible voxel: the GPU only finishes preparing a mesh once it draws something
+    voxelMesh.setMatrixAt(0, dummy.matrix.makeScale(0, 0, 0));
+    voxelMesh.instanceMatrix.needsUpdate = true;
+    voxelMesh.count = 1;
+    blastLight.intensity = 0;
+    shakeOffset.set(0, 0, 0);
     hasExploded = false;
-    explosionState = {
-        startTime: 0,
-        centerX: 0,
-        centerY: 0,
-        centerZ: 0,
-        spawnedLayers: 0,
-        maxLayers: 4  // Fewer layers for shorter, more compact explosion
-    };
 }
-
-// Check if explosion has happened
-export function getHasExploded() {
-    return hasExploded;
-}
-
-// Reset explosion state
-export function resetExplosion() {
-    hasExploded = false;
-}
-
