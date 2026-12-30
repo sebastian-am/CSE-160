@@ -2,10 +2,12 @@
 <html lang="en">
   <head>
     <meta charset="utf-8">
-    <title>Assignment 5 - Three.js Scene</title>
+    <title>Plane Game</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1">
     <style>
-      body { margin: 0; }
-      canvas { display: block; width: 100vw; height: 100vh; }
+      body { margin: 0; overflow: hidden; background: #a3b9cd; font-family: ui-rounded, "SF Pro Rounded", system-ui, sans-serif; }
+      canvas { display: block; cursor: grab; touch-action: none; }
+      canvas:active { cursor: grabbing; }
 
       #hamburger {
         position: fixed;
@@ -71,6 +73,9 @@
         transform: translate(-50%, -50%);
         background: rgba(0, 0, 0, 0.7);
         padding: 20px;
+        box-sizing: border-box;
+        max-height: 92vh;
+        overflow-y: auto;
         border-radius: 15px;
         display: none;
         z-index: 999;
@@ -103,6 +108,79 @@
         background: rgba(255, 255, 255, 0.1);
         transform: scale(1.1);
         color: #EFC576;
+      }
+
+      .menu-item[data-switch], #albumBtn, #lookBtn, #companionBtn {
+        display: flex;
+        justify-content: space-between;
+        gap: 40px;
+      }
+
+      .menu-item[data-switch] span, #albumBtn span, #lookBtn span, #companionBtn span {
+        color: #EFC576;
+      }
+
+      #commandLine {
+        position: fixed;
+        left: 24px;
+        bottom: 24px;
+        width: min(460px, calc(100vw - 48px));
+        display: none;
+        z-index: 998;
+      }
+
+      #commandLine.visible {
+        display: block;
+      }
+
+      #commandHelp, #commandInput {
+        box-sizing: border-box;
+        width: 100%;
+        border-radius: 10px;
+        background: rgba(0, 0, 0, 0.7);
+        color: white;
+      }
+
+      #commandHelp {
+        margin-bottom: 8px;
+        padding: 6px 0;
+        font-size: 14px;
+      }
+
+      #commandHelp:empty {
+        display: none;
+      }
+
+      #commandHelp div {
+        padding: 4px 14px;
+        cursor: pointer;
+      }
+
+      #commandHelp div:hover {
+        background: rgba(255, 255, 255, 0.1);
+      }
+
+      #commandHelp b {
+        display: inline-block;
+        min-width: 105px;
+        margin-right: 8px;
+        color: #EFC576;
+      }
+
+      #commandHelp .error {
+        color: #ffb3a1;
+        cursor: default;
+      }
+
+      #commandHelp .error b {
+        display: none;
+      }
+
+      #commandInput {
+        border: 0;
+        outline: 2px solid #EFC576;
+        padding: 11px 14px;
+        font: 18px ui-monospace, Menlo, monospace;
       }
 
       .dropdown {
@@ -210,18 +288,23 @@
         align-items: center;
         gap: 10px;
         margin: 10px 0;
+        padding: 0 12px;
+        box-sizing: border-box;
+        color: white;
+        accent-color: #EFC576;
         width: 100%;
       }
 
-      #speedSlider {
-        width: 400px;
+      #speedSlider, #pixelSlider {
+        flex: 1;
+        min-width: 0;
         height: 5px;
         background: #ddd;
         border-radius: 5px;
         outline: none;
       }
 
-      #speedSlider::-webkit-slider-thumb {
+      #speedSlider::-webkit-slider-thumb, #pixelSlider::-webkit-slider-thumb {
         -webkit-appearance: none;
         width: 15px;
         height: 15px;
@@ -230,7 +313,7 @@
         cursor: pointer;
       }
 
-      #speedValue {
+      #speedValue, #pixelValue {
         min-width: 40px;
         color: #EFC576;
         font-weight: bold;
@@ -242,10 +325,10 @@
         display: flex;
         align-items: center;
         justify-content: center;
-        background: lightblue;
+        background: #a3b9cd;
         color: white;
         font-size: 24px;
-        text-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+        text-shadow: 0 1px 4px rgba(40, 60, 90, 0.6);
         pointer-events: none;
         z-index: 997;
         transition: opacity 0.4s ease, visibility 0.4s;
@@ -278,9 +361,542 @@
         visibility: visible;
       }
 
-      #respawnPrompt b {
+      #respawnPrompt b, #hint b {
         color: #EFC576;
       }
+
+      /* Delivery info. Clicks go through it to the game */
+      #hud {
+        position: fixed;
+        inset: 0;
+        color: white;
+        text-shadow: 0 1px 3px rgba(20, 30, 50, 0.65);
+        opacity: 0;
+        transition: opacity 0.6s ease;
+        pointer-events: none;
+        user-select: none;
+        z-index: 996;
+      }
+
+      #hud.visible {
+        opacity: 1;
+      }
+
+      #target {
+        position: absolute;
+        top: 18px;
+        left: 50%;
+        transform: translateX(-50%);
+        display: flex;
+        align-items: center;
+        gap: 14px;
+        padding: 9px 20px 9px 14px;
+        border-radius: 15px;
+        background: rgba(20, 28, 45, 0.45);
+        white-space: nowrap;
+        box-sizing: border-box;
+        min-width: 244px;  /* Same as in dashboard.js */
+      }
+
+      #targetArrow {
+        width: 30px;
+        height: 30px;
+        flex: none;
+        fill: var(--job, #EFC576);
+        transition: opacity 0.3s;
+      }
+
+      #targetName {
+        font-size: 18px;
+        font-weight: 600;
+      }
+
+      #targetInfo {
+        font-size: 14px;
+        font-variant-numeric: tabular-nums;
+        color: var(--job, #EFC576);
+      }
+
+      /* Bonus, condition, or progress of a job */
+      #targetBar {
+        position: absolute;
+        left: 16px;
+        right: 16px;
+        bottom: 4px;
+        height: 3px;
+        border-radius: 2px;
+        background: linear-gradient(to right, var(--job) calc(var(--share, 0) * 100%), rgba(255, 255, 255, 0.22) 0);
+        opacity: 0;
+        transition: opacity 0.3s;
+      }
+
+      /* Names of the lights in the world */
+      #offers > div {
+        position: absolute;
+        top: 0;
+        left: 0;
+        padding: 5px 13px 6px;
+        border-radius: 11px;
+        background: rgba(20, 28, 45, 0.5);
+        text-align: center;
+        white-space: nowrap;
+        opacity: 0;
+        transition: opacity 0.35s, background 0.35s;
+      }
+
+      #offers > div.visible {
+        opacity: 1;
+      }
+
+      #offers > div.focused {
+        background: rgba(20, 28, 45, 0.82);
+      }
+
+      #offers b {
+        display: block;
+        font-size: 16px;
+        color: var(--job);
+      }
+
+      #offers span {
+        font-size: 13px;
+        font-variant-numeric: tabular-nums;
+      }
+
+      /* Shows up when there's a new stamp */
+      #stampCard {
+        position: fixed;
+        right: 24px;
+        bottom: 24px;
+        display: flex;
+        align-items: center;
+        gap: 16px;
+        padding: 12px 22px 12px 14px;
+        border-radius: 15px;
+        background: rgba(20, 28, 45, 0.6);
+        color: white;
+        transform: translateX(calc(100% + 40px));
+        transition: transform 0.5s cubic-bezier(0.2, 1.2, 0.4, 1);
+        pointer-events: none;
+        z-index: 997;
+      }
+
+      #stampCard.visible {
+        transform: none;
+      }
+
+      #stampCard b, #stampCard small {
+        display: block;
+      }
+
+      #stampCard small {
+        font-size: 14px;
+        color: #EFC576;
+      }
+
+      #stampCard b {
+        font: 600 22px/1.2 Georgia, 'Times New Roman', serif;
+      }
+
+      .slot canvas {
+        display: block;
+        width: 108px;
+        height: 132px;
+        image-rendering: pixelated;
+        filter: drop-shadow(0 2px 3px rgba(40, 25, 10, 0.4));
+      }
+
+      #album {
+        position: fixed;
+        inset: 0;
+        display: none;
+        align-items: center;
+        justify-content: center;
+        background: rgba(20, 28, 45, 0.45);
+        z-index: 1001;
+      }
+
+      #album.visible {
+        display: flex;
+      }
+
+      #albumBook {
+        box-sizing: border-box;
+        max-width: calc(100vw - 32px);
+        max-height: calc(100vh - 32px);
+        overflow: auto;
+        padding: 18px 30px 24px;
+        border: 6px solid #7a4a34;
+        border-radius: 14px;
+        background: #efe2c4;
+        color: #4a3a2e;
+        box-shadow: 0 12px 40px rgba(10, 15, 30, 0.5);
+      }
+
+      #albumTitle {
+        display: flex;
+        align-items: baseline;
+        gap: 14px;
+      }
+
+      #albumTitle h2, #album h3 {
+        margin: 0;
+        font-family: Georgia, 'Times New Roman', serif;
+      }
+
+      #albumTitle h2 {
+        font-size: 28px;
+      }
+
+      #albumTitle span {
+        font-weight: 700;
+        color: #a8573a;
+      }
+
+      #closeAlbum {
+        margin-left: auto;
+        border: 0;
+        background: none;
+        color: inherit;
+        font-size: 30px;
+        line-height: 1;
+        cursor: pointer;
+      }
+
+      #album h3 {
+        margin: 10px 0 8px;
+        padding-top: 8px;
+        border-top: 2px solid rgba(122, 74, 52, 0.25);
+        font-size: 17px;
+      }
+
+      #album .stamps {
+        display: grid;
+        grid-template-columns: repeat(6, 132px);
+        gap: 6px 10px;
+      }
+
+      #album figure {
+        margin: 0;
+        text-align: center;
+      }
+
+      #album .slot {
+        box-sizing: border-box;
+        width: 108px;
+        height: 132px;
+        margin: 0 auto 5px;
+        border: 2px dashed rgba(122, 74, 52, 0.35);
+        border-radius: 4px;
+      }
+
+      #album .earned .slot {
+        border: 0;
+      }
+
+      #album figcaption {
+        font-size: 14px;
+        font-weight: 700;
+      }
+
+      #album small {
+        display: block;
+        font-size: 12px;
+        line-height: 1.25;
+        opacity: 0.8;
+      }
+
+      #album figure:not(.earned) figcaption {
+        opacity: 0.6;
+      }
+
+      @media (max-width: 960px) {
+        #album .stamps { grid-template-columns: repeat(3, 132px); }
+      }
+
+      #scoreboard {
+        position: absolute;
+        top: 18px;
+        right: 22px;
+        display: grid;
+        grid-template-columns: auto auto;
+        gap: 2px 12px;
+        margin: 0;
+        font-size: 15px;
+        text-align: right;
+      }
+
+      #scoreboard dd {
+        margin: 0;
+        font-weight: 700;
+        font-variant-numeric: tabular-nums;
+        color: #EFC576;
+      }
+
+      #toast, #hint {
+        position: fixed;
+        left: 50%;
+        transform: translateX(-50%);
+        padding: 10px 20px;
+        border-radius: 15px;
+        background: rgba(20, 28, 45, 0.55);
+        color: white;
+        opacity: 0;
+        transition: opacity 0.35s ease;
+        pointer-events: none;
+        z-index: 996;
+      }
+
+      #toast {
+        top: 21%;
+        font-size: 24px;
+        font-weight: 600;
+        white-space: nowrap;
+      }
+
+      #hint {
+        bottom: 26px;
+        width: max-content;
+        max-width: 92vw;
+        box-sizing: border-box;
+        font-size: 16px;
+        line-height: 1.5;
+        text-align: center;
+      }
+
+      #regionTitle {
+        position: fixed;
+        top: 24%;
+        left: 50%;
+        transform: translateX(-50%);
+        color: #fff;
+        font: 600 40px/1.1 Georgia, 'Times New Roman', serif;
+        letter-spacing: 0.04em;
+        text-align: center;
+        text-shadow: 0 2px 14px rgba(0, 0, 0, 0.5);
+        opacity: 0;
+        transition: opacity 1.1s;
+        pointer-events: none;
+        z-index: 5;
+      }
+
+      #toast.visible, #hint.visible, #regionTitle.visible {
+        opacity: 1;
+      }
+
+      @media (max-width: 640px) {
+        #scoreboard { top: 82px; }
+        #targetName { font-size: 16px; }
+      }
+
+      /* The compass and the map of the looks that draw their own */
+      .instrument {
+        position: fixed;
+        z-index: 4;
+        display: none;
+        pointer-events: none;
+      }
+
+      [data-look="ascii"] .instrument.ascii, [data-look="topographic"] .instrument.topographic {
+        display: block;
+      }
+
+      body:not([data-look="ascii"]) #targetArrow text, [data-look="ascii"] #targetArrow path {
+        display: none;
+      }
+
+      /* The ASCII look turns everything on the screen into text, see textHud.js. The letters are 7.22 x 14 pixels */
+      [data-look="ascii"] :is(#hud, #toast, #hint, #respawnPrompt, #regionTitle, #commandLine, #commandInput) {
+        font-family: Menlo, Consolas, "DejaVu Sans Mono", monospace;
+        text-shadow: none;
+      }
+
+      [data-look="ascii"] :is(#target, #offers > div, #toast, #hint, #respawnPrompt, #stampCard) {
+        border-radius: 0;
+        background: #000;
+        font: bold 12px/14px Menlo, Consolas, "DejaVu Sans Mono", monospace;
+      }
+
+      [data-look="ascii"] :is(#target, #offers > div, #toast, #hint, #respawnPrompt, #stampCard)::before {
+        content: attr(data-frame);
+        position: absolute;
+        top: 0;
+        left: 0;
+        font: 12px/14px Menlo, Consolas, "DejaVu Sans Mono", monospace;
+        white-space: pre;
+        text-align: left;
+        color: #8b93a8;
+      }
+
+      [data-look="ascii"] #target { align-items: flex-start; padding: 14px 21px; height: 70px; }
+      [data-look="ascii"] :is(#offers > div, #toast, #hint, #respawnPrompt, #stampCard) { padding: 14px 18px; }
+      [data-look="ascii"] #targetName, [data-look="ascii"] #offers b, [data-look="ascii"] #stampCard b { font: bold 12px/14px Menlo, Consolas, "DejaVu Sans Mono", monospace; }
+      [data-look="ascii"] :is(#targetInfo, #offers span, #stampCard small) { font-size: 12px; font-weight: normal; }
+      [data-look="ascii"] :is(#toast, #respawnPrompt) { font-size: 14px; }
+      [data-look="ascii"] #targetArrow text { font: bold 34px Menlo, Consolas, monospace; }
+      [data-look="ascii"] #scoreboard { font-size: 13px; background: #000; padding: 2px 6px; }
+      [data-look="ascii"] #regionTitle { font-size: 30px; letter-spacing: 0.2em; }
+
+      [data-look="ascii"] #targetBar {
+        left: 21px;
+        right: 21px;
+        bottom: 14px;
+        height: 14px;
+        background: none;
+        font-style: normal;
+      }
+
+      [data-look="ascii"] #targetBar::before, [data-look="ascii"] #targetBar::after {
+        content: "########################################################";
+        position: absolute;
+        left: 0;
+        width: calc(var(--share, 0) * 100%);
+        overflow: hidden;
+        color: var(--job);
+      }
+
+      [data-look="ascii"] #targetBar::before {
+        content: "........................................................";
+        width: 100%;
+        color: #8b93a8;
+      }
+
+      /* The topographic look has the paper and the ink of the map, which change with the time of day */
+      [data-look="topographic"] :is(#target, #offers > div, #offers > div.focused, #toast, #hint, #respawnPrompt, #stampCard) {
+        background: var(--paper);
+        color: var(--ink);
+        border-radius: 2px;
+        box-shadow: 0 0 0 1.5px var(--ink), 0 0 0 4px var(--paper), 0 0 0 5px var(--ink);
+        font-family: "Avenir Next Condensed", "Arial Narrow", "Roboto Condensed", Arial, sans-serif;
+        letter-spacing: 0.03em;
+        text-shadow: none;
+      }
+
+      [data-look="topographic"] :is(#targetName, #offers b, #toast, #stampCard b) { font-family: inherit; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; }
+      [data-look="topographic"] #target { padding: 7px 18px 12px 14px; }
+      [data-look="topographic"] #targetName { font-size: 17px; }
+      [data-look="topographic"] :is(#targetInfo, #offers b, #respawnPrompt b, #hint b, #stampCard small) { color: color-mix(in srgb, var(--job, #d8452e) 45%, var(--ink)); }
+      [data-look="topographic"] #targetArrow { fill: color-mix(in srgb, var(--job, #d8452e) 75%, var(--ink)); }
+      [data-look="topographic"] #offers > div:not(.focused) { box-shadow: 0 0 0 1px var(--ink); }
+
+      /* Like the scale of a map */
+      [data-look="topographic"] #targetBar {
+        height: 5px;
+        border: 1px solid var(--ink);
+        border-radius: 0;
+        background:
+          linear-gradient(to right, var(--job) calc(var(--share, 0) * 100%), transparent 0),
+          repeating-linear-gradient(to right, var(--ink) 0 10%, var(--paper) 10% 20%);
+      }
+
+      [data-look="topographic"] :is(#scoreboard, #regionTitle) {
+        color: var(--ink);
+        font-family: "Avenir Next Condensed", "Arial Narrow", "Roboto Condensed", Arial, sans-serif;
+        text-shadow: 0 0 3px var(--paper), 0 0 3px var(--paper), 0 0 6px var(--paper), 0 0 10px var(--paper);
+      }
+
+      [data-look="topographic"] #scoreboard { text-transform: uppercase; letter-spacing: 0.05em; }
+      [data-look="topographic"] #regionTitle { text-transform: uppercase; letter-spacing: 0.3em; }
+      [data-look="topographic"] #scoreboard dd { color: color-mix(in srgb, #d8452e 65%, var(--ink)); }
+      [data-look="topographic"] #hamburger:not(.active) span { background: var(--ink); box-shadow: 0 0 4px var(--paper); }
+
+      /* The dithered look has hard edges, and patterns of dots like the world */
+      [data-look="dithered"] {
+        --dots: conic-gradient(var(--ink) 25%, transparent 0 50%, var(--ink) 0 75%, transparent 0);
+      }
+
+      [data-look="dithered"] :is(#hud, #toast, #hint, #respawnPrompt, #regionTitle, #stampCard) {
+        font-family: Monaco, "Lucida Console", "DejaVu Sans Mono", monospace;
+        text-shadow: none;
+      }
+
+      [data-look="dithered"] :is(#target, #offers > div, #offers > div.focused, #toast, #hint, #respawnPrompt, #stampCard) {
+        border-radius: 0;
+        background: var(--ink);
+        color: var(--light);
+        box-shadow: 0 0 0 3px var(--light), 0 0 0 6px var(--ink);
+      }
+
+      [data-look="dithered"] :is(#target, #toast, #hint, #respawnPrompt)::after {
+        content: "";
+        position: absolute;
+        inset: 3px -12px -12px 3px;
+        z-index: -1;
+        background: var(--dots) 0 0 / 6px 6px;
+      }
+
+      [data-look="dithered"] :is(#targetName, #offers b, #stampCard b) { font-family: inherit; font-size: 14px; font-weight: bold; }
+      [data-look="dithered"] :is(#targetInfo, #offers span, #stampCard small) { font-size: 11.5px; }
+      [data-look="dithered"] :is(#toast, #respawnPrompt) { font-size: 17px; }
+      [data-look="dithered"] #hint { font-size: 13px; }
+      [data-look="dithered"] #offers > div:not(.focused) { box-shadow: 0 0 0 3px var(--ink); }
+      [data-look="dithered"] #target { gap: 11px; padding: 7px 14px 14px 13px; }
+      [data-look="dithered"] #targetArrow { shape-rendering: crispEdges; }
+
+      [data-look="dithered"] #targetBar {
+        height: 6px;
+        border-radius: 0;
+        background:
+          linear-gradient(to right, var(--job) calc(var(--share, 0) * 100%), transparent 0),
+          conic-gradient(var(--light) 25%, var(--ink) 0 50%, var(--light) 0 75%, var(--ink) 0) 0 0 / 6px 6px;
+      }
+
+      [data-look="dithered"] #scoreboard {
+        top: 14px;
+        right: 14px;
+        padding: 7px 10px;
+        background: var(--ink);
+        color: var(--light);
+        font-size: 12px;
+      }
+
+      [data-look="dithered"] #scoreboard dd { color: var(--warm); }
+      [data-look="dithered"] #regionTitle { padding: 8px 20px; background: var(--ink); color: var(--light); font-size: 26px; font-weight: bold; }
+      [data-look="dithered"] #hamburger:not(.active) span { border-radius: 0; background: var(--light); box-shadow: 0 0 0 3px var(--ink); }
+
+      /* The watercolor look has patches of paint behind the texts. The filter makes their edges uneven, see #wobble below */
+      [data-look="watercolor"] :is(#target, #offers > div, #offers > div.focused, #toast, #hint, #respawnPrompt, #stampCard) {
+        background: none;
+        color: var(--ink);
+      }
+
+      [data-look="watercolor"] :is(#hud, #toast, #hint, #respawnPrompt, #regionTitle, #stampCard) {
+        font-family: "Chalkboard SE", Noteworthy, "Segoe Print", "Comic Sans MS", cursive;
+        text-shadow: none;
+      }
+
+      [data-look="watercolor"] :is(#target, #offers > div, #toast, #hint, #respawnPrompt, #stampCard)::before {
+        content: "";
+        position: absolute;
+        inset: -4px -6px;
+        z-index: -1;
+        border-radius: 16px;
+        background: radial-gradient(ellipse at 30% 20%, transparent 30%, color-mix(in srgb, var(--edge) 35%, transparent)), var(--paper);
+        box-shadow: inset 0 0 5px 1px var(--edge), inset 0 0 0 1.5px color-mix(in srgb, var(--edge) 70%, transparent);
+        filter: url(#wobble);
+      }
+
+      [data-look="watercolor"] :is(#targetName, #stampCard b) { font-family: inherit; font-size: 18px; font-weight: bold; }
+      [data-look="watercolor"] :is(#targetInfo, #offers b, #respawnPrompt b, #hint b, #stampCard small) { color: color-mix(in srgb, var(--job, #c9562f) 45%, var(--ink)); }
+      [data-look="watercolor"] #targetArrow { fill: color-mix(in srgb, var(--job, #c9562f) 75%, var(--ink)); }
+      [data-look="watercolor"] #offers > div:not(.focused)::before { inset: 0 -2px; opacity: 0.85; }
+
+      [data-look="watercolor"] #target { padding: 5px 20px 12px 14px; }
+
+      [data-look="watercolor"] #targetBar {
+        height: 5px;
+        background: linear-gradient(to right, var(--job) calc(var(--share, 0) * 100%), color-mix(in srgb, var(--edge) 50%, transparent) 0);
+        filter: url(#wobble);
+      }
+
+      [data-look="watercolor"] :is(#scoreboard, #regionTitle) {
+        color: var(--ink);
+        text-shadow: 0 0 3px var(--paper), 0 0 3px var(--paper), 0 0 6px var(--paper), 0 0 10px var(--paper);
+      }
+
+      [data-look="watercolor"] #regionTitle { font-size: 44px; font-weight: bold; }
+      [data-look="watercolor"] #scoreboard dd { color: color-mix(in srgb, #c9562f 60%, var(--ink)); }
+      [data-look="watercolor"] #hamburger:not(.active) span { background: var(--ink); box-shadow: 0 0 4px var(--paper); }
 
       .menu-button {
         color: white;
@@ -300,21 +916,71 @@
       <span></span>
       <span></span>
     </div>
+    <div id="hud">
+      <div id="target">
+        <svg id="targetArrow" viewBox="-12 -12 24 24"><path d="M0-10 8 9 0 5-8 9Z"/><text y="16" text-anchor="middle">^</text></svg>
+        <div>
+          <div id="targetName">Looking for work…</div>
+          <div id="targetInfo"></div>
+        </div>
+        <i id="targetBar"></i>
+      </div>
+      <div id="offers">
+        <div><b></b><span></span></div>
+        <div><b></b><span></span></div>
+        <div><b></b><span></span></div>
+      </div>
+      <dl id="scoreboard">
+        <dt>Jobs</dt><dd id="jobCount">0</dd>
+        <dt>Score</dt><dd id="score">0</dd>
+        <dt>Best</dt><dd id="best">0</dd>
+      </dl>
+    </div>
+    <svg width="0" height="0" style="position: absolute" aria-hidden="true">
+      <filter id="wobble" x="-10%" y="-20%" width="120%" height="140%">
+        <feTurbulence type="fractalNoise" baseFrequency="0.035" numOctaves="3" seed="4"/>
+        <feDisplacementMap in="SourceGraphic" scale="9" xChannelSelector="R" yChannelSelector="G"/>
+      </filter>
+    </svg>
+    <div id="toast" role="status"></div>
+    <div id="hint"><b>WASD</b> or <b>arrows</b> to fly · <b>Shift</b> to go faster<br>Fly toward a light to take its job, then drop a package there with <b>Space</b><br><b>B</b> for your stamp album · <b>/</b> to type commands</div>
+    <div id="stampCard" role="status"><div class="slot"></div><div><small></small><b></b></div></div>
+    <div id="album">
+      <div id="albumBook">
+        <div id="albumTitle"><h2>Stamp Album</h2><span class="stampCount"></span><button id="closeAlbum" aria-label="Close">×</button></div>
+        <div id="albumPages"></div>
+      </div>
+    </div>
+    <div id="regionTitle" role="status"></div>
+    <div id="commandLine">
+      <div id="commandHelp"></div>
+      <input id="commandInput" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Command">
+    </div>
     <div id="loading" role="status">Loading…</div>
-    <div id="respawnPrompt" role="status">Press <b>Space</b> to respawn</div>
+    <div id="respawnPrompt" role="status"><span id="deliverySummary"></span>Press <b>Space</b> to respawn</div>
     <div id="escapeMenu">
-      <div id="toggleFog" class="menu-item">Toggle Fog</div>
-      <div id="toggleAxis" class="menu-item">Toggle Axis</div>
-      <div id="toggleHitbox" class="menu-item">Toggle Hitbox</div>
-      <div id="toggleChunkEdges" class="menu-item">Toggle Chunk Edges</div>
+      <div class="menu-item" id="albumBtn">Stamp Album <span class="stampCount"></span></div>
+      <div class="menu-item" id="lookBtn">Look <span>Pixels</span></div>
+      <div class="menu-item" id="companionBtn">Companion <span></span></div>
+      <div class="menu-item" data-switch="weather">Weather <span></span></div>
+      <div class="menu-item" data-switch="sound">Sound <span></span></div>
+      <div class="menu-item" data-switch="map">Map <span></span></div>
+      <div class="menu-item" data-switch="fog">Fog <span></span></div>
+      <div class="menu-item" data-switch="axis">Axis <span></span></div>
+      <div class="menu-item" data-switch="hitboxes">Hitboxes <span></span></div>
+      <div class="menu-item" data-switch="chunks">Chunk Edges <span></span></div>
       <div class="dropdown">
         <div class="menu-item" id="controlsBtn">Controls</div>
         <div class="dropdown-content" id="controlsContent">
           <div class="control-item">
-            <h3>Speed Control</h3>
+            <h3>Speed and Pixels</h3>
             <div class="slider-container">
-              <label for="speedSlider">Speed: <span id="speedValue">2.0</span></label>
-              <input type="range" id="speedSlider" min="0.5" max="8" step="0.5" value="2.0" style="max-width: 400px;">
+              <label for="speedSlider">Speed: <span id="speedValue">2x</span></label>
+              <input type="range" id="speedSlider" min="0.5" max="8" step="0.5" value="2.0">
+            </div>
+            <div class="slider-container">
+              <label for="pixelSlider">Size of pixels, letters, and lines: <span id="pixelValue">4</span></label>
+              <input type="range" id="pixelSlider" min="1" max="8" step="1" value="4">
             </div>
           </div>
           <div class="control-item">
@@ -323,15 +989,25 @@
             <p>S - Pitch Down</p>
             <p>A - Roll Left</p>
             <p>D - Roll Right</p>
-            <p>F - Toggle Flashlight</p>
+            <p>Arrow Keys - Same as WASD</p>
+            <p>Shift - Go Faster</p>
+            <p>Space - Drop a Package, or Take the Job in Front of You</p>
+            <p>J - Look for Other Jobs</p>
+            <p>B - Stamp Album</p>
+            <p>F - Toggle Flashlight (on by itself at night)</p>
+            <p>T (hold) - Make Time Go Faster</p>
+            <p>R - Change the Weather</p>
+            <p>M - Toggle Sound</p>
+            <p>L - Change the Look (pixels, ASCII, dithered, topographic, watercolor)</p>
+            <p>P - Change the Companion (dog, cat, or Bibi the hamster)</p>
+            <p>/ - Type a Command, like /weather rain, /look topographic, or /go desert</p>
             <p>Space (after a crash) - Respawn</p>
           </div>
           <div class="control-item">
             <h3>Camera Controls</h3>
-            <p>Left Click - Look Around</p>
+            <p>Left Click and Drag - Look Around</p>
             <p>Scroll - Zoom In/Out</p>
-            <p>Right Click - Pan</p>
-            <p>Space - Toggle Camera Lock</p>
+            <p>C - Toggle Free Camera (stops following the plane)</p>
           </div>
         </div>
       </div>
@@ -344,12 +1020,16 @@
           </div>
           <div class="source-item">
             <a href="https://polyhaven.com/a/farm_field_puresky" target="_blank">[link]</a> Skybox Texture
-            <p class="attribution">"Farm Field (Pure Sky)" by Dimitrios Savva and Jarod Guest, licensed under CC0. Used for the scene background.</p>
+            <p class="attribution">"Farm Field (Pure Sky)" by Dimitrios Savva and Jarod Guest, licensed under CC0. Its clouds, redrawn in simpler shapes, are the clouds in the sky.</p>
           </div>
           <div class="source-item">
             <a href="https://poly.pizza/m/8VysVKMXN2J">[link]</a> Airplane Model
             <p class="attribution">This model is published under a CC-BY license. That means it can be used in any project (personal or commercial) so long as the text below is included. Learn more<br><br>Airplane by Poly by Google [CC-BY] via Poly Pizza</p>
           </div>   
+          <div class="source-item">
+            [info] Pilot, Dog, Cat, Hamster, and Sidecar Models
+            <p class="attribution">Homemade for this game out of simple shapes, see pilot.js, companions.js, and sidecar.js.</p>
+          </div>
           <div class="source-item">
             <a href="https://skfb.ly/o9ABQ" target="_blank">[link]</a> Compass Model
             <p class="attribution">"Compass" (https://skfb.ly/o9ABQ) by AyoubBani is licensed under Creative Commons Attribution (http://creativecommons.org/licenses/by/4.0/).</p>
@@ -357,6 +1037,26 @@
           <div class="source-item">
             <a href="https://ivydudzik.github.io/CSE160-asgn5/" target="_blank">[link]</a> Pixel Shader Inspiration
             <p class="attribution">The pixel shader effect was inspired by this demo, which helped in understanding how to implement the pixelated rendering effect.</p>
+          </div>
+          <div class="source-item">
+            <a href="https://github.com/GarrettGunnell/AcerolaFX" target="_blank">[link]</a> ASCII Look Inspiration
+            <p class="attribution">The idea of picking letters by brightness and outlines comes from Acerola's ASCII shader. Letters on black with a gap around things that are close is inspired by ASCII Knight (https://github.com/theslwwt/ascii-knight).</p>
+          </div>
+          <div class="source-item">
+            <a href="https://obradinn.com" target="_blank">[link]</a> Dithered Look Inspiration
+            <p class="attribution">"Return of the Obra Dinn" by Lucas Pope inspired drawing a 3D world with patterns of dots and hard outlines.</p>
+          </div>
+          <div class="source-item">
+            <a href="https://en.wikipedia.org/wiki/Kuwahara_filter" target="_blank">[link]</a> Watercolor Look
+            <p class="attribution">The patches of paint are made with a Kuwahara filter, which blurs a picture but keeps its edges.</p>
+          </div>
+          <div class="source-item">
+            <a href="https://sebastian.itch.io/geographical-adventures" target="_blank">[link]</a> Gameplay Inspiration
+            <p class="attribution">"Geographical Adventures" by Sebastian Lague inspired flying around and dropping packages.</p>
+          </div>
+          <div class="source-item">
+            <a href="https://perso.liris.cnrs.fr/egalin/Articles/2012-villages.pdf" target="_blank">[link]</a> Village Generation
+            <p class="attribution">The way villages grow along a road is based on "Procedural Generation of Villages on Arbitrary Terrains" by Emilien, Bernhardt, Peytavie, Cani, and Galin.</p>
           </div>
           <div class="source-item">
             [info] ChatGPT – Helped with menu implementation and styling
@@ -373,35 +1073,53 @@
         <div class="menu-item" id="notesBtn">Notes to Grader</div>
         <div class="dropdown-content" id="notesContent">
           <h3>Lighting System</h3>
-          <p>• Ambient Light: Provides base illumination with gray color (0x404040) at 0.8 intensity</p>
-          <p>• Directional Light: Simulates sunlight with white color at 1.0 intensity</p>
-          <p>• Hemisphere Light: Creates sky/ground color gradient with white sky and dark gray ground</p>
-          <p>• Spotlight: Warm yellow light (0xEFC576) at 3000.0 intensity, with a separate light cone for visual indication/style</p>
+          <p>• Ambient Light: Provides base illumination with gray color (0x404040) at 0.5 intensity</p>
+          <p>• Directional Light: The sun and the moon. Moves, changes color with the time of day, and casts shadows</p>
+          <p>• Hemisphere Light: Creates sky/ground color gradient that follows the time of day</p>
+          <p>• Spotlight: Warm yellow light (0xEFC576) at 1200.0 intensity, with a separate light cone for visual indication/style. Turns on at night</p>
+          <p>• Point Light: The flash and fire of an explosion</p>
           
           <div class="note-item">
             <h3>Three Primary Shapes</h3>
             <p>• Cube (Smoke Trail): Cube geometry with noise texturing and animation</p>
             <p>• Cone (Light Cone): Visual indicator for spotlight direction and coverage</p>
-            <p>• Sphere (Clouds): Clustered spheres with custom shader for realistic cloud formation and movement</p>
+            <p>• Sphere (Clouds): Clustered low-poly spheres that drift with the wind</p>
           </div>
           
           <h3>Animations</h3>
           <p>• Clouds: Animated following the terrain offset</p>
           <p>• Smoke Trail: Simple particle system that follows the airplane's movement</p>
           <p>• Light Cone: Visual indicator that follows the spotlight's direction</p>
+          <p>• Also: propeller, water, foam on the beaches, birds, windmills, balloons, packages, cars, boats, rain, snow, explosions, and splashes</p>
           <div class="note-item">
             <h3>Extra Features</h3>
             <p>• Pixel Shader: Post-processing effect that gives the scene a pixelated, retro look</p>
+            <p>• Looks: The world can be drawn in five ways. Change it in the menu, with L, or with /look</p>
+            <p>• ASCII Look: Only letters on black, also for the map and the compass</p>
+            <p>• Dithered Look: Eleven colors that change with the time of day, and patterns of dots for everything in between</p>
+            <p>• Topographic Look: A map that you can fly over. Every line follows one height around the hills, and under water they show how deep it is. They shine at night</p>
+            <p>• Compass and Map: Drawn in the style of each look</p>
+            <p>• Watercolor Look: Even patches of paint with dark edges on rough paper</p>
+            <p>• Pilot: A small blob flies the plane. It looks where it's going, and its scarf moves with the wind</p>
+            <p>• Companions: A dog, a sleeping cat, or Bibi the golden hamster rides along in a sidecar on the wing. Change it in the menu, with P, or with /companion</p>
             <p>• Dynamic Terrain System: Terrain moves around the plane instead of the plane moving over static terrain, creating an infinite world effect</p>
             <p>• Interactive Menu: Menu with dropdowns for controls, notes, and external sources</p>
+            <p>• Command Line: Press / to change the weather or the time, travel to a region or a city, or show the hitboxes</p>
             <p>• Speed Control: Adjustable speed slider to control terrain and cloud movement</p>
             <p>• "Flashlight" System: Toggleable spotlight</p>
-            <p>• Fog: Fog effect that adds some depth to the scene</p>
+            <p>• Fog: Fog effect that adds some depth to the scene, in the color of the sky at the horizon</p>
+            <p>• Regions: Mountains, plains, deserts, autumn hills, frozen land, and islands. Each one is made with different noise functions, and has its own plants, towns, and weather. They fade into each other in patches</p>
+            <p>• Towns and Cities: Villages grow along dirt paths, while cities have planned streets that follow the land, bridges, and towers in the middle. Different every time</p>
+            <p>• Weather: Rain, thunderstorms, snow, blizzards, fog, sandstorms, rainbows, and northern lights</p>
+            <p>• Deliveries: Four kinds of jobs to choose from by flying toward their lights, with points for precision</p>
+            <p>• Stamp Album: 18 stamps to collect, with pictures made of the models in the game. They stay after a crash</p>
+            <p>• Day and Night: Sky, haze, lights, shadows, stars, and lit windows</p>
+            <p>• Sound: Made by the browser while playing, there are no sound files</p>
           </div>
           <div class="note-item">
             <h3>Getting Started</h3>
-            <p>If you spawn inside the terrain, fly out to see the world generate around you! There's no collision :D</p>
-            <p>If you press a pitch and roll key, at the same time, the plane's neutral local axes might not be preserved, so it's best to press one at a time</p>
+            <p>Fly toward one of the lights to take its job, and follow the arrow at the top. Drop the package on the landing pad. The white sight on the ground shows where it would land</p>
+            <p>The land, water, buildings, and balloons are solid, trees are not :D</p>
           </div>
         </div>
       </div>

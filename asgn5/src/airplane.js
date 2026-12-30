@@ -4,9 +4,6 @@
 //===============================================
 // Global Variables
 //===============================================
-/** @type {Array} */ let clouds = [];
-/** @type {Object} */ let lastNoiseOffset = { x: 0, z: 0, y: 0 };
-
 // Control parameters
 /** @type {number} */ export const maxRoll = Math.PI / 4;
 /** @type {number} */ export const maxPitch = Math.PI / 4;
@@ -44,10 +41,12 @@ export function setCurrentYawRate(value) { _currentYawRate = value; }
 import * as THREE from 'three';
 import { MTLLoader } from 'three/addons/loaders/MTLLoader.js';
 import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
+import { addPilot, updatePilot } from './pilot.js';
 
-function loadAirplane(scene, camera, controls, noiseOffset, terrainPlane) {
+function loadAirplane(scene) {
     return new Promise((resolve) => {
         const axesHelper = new THREE.AxesHelper(5);
+        axesHelper.name = 'globalAxes';
         axesHelper.visible = false;
         scene.add(axesHelper);
 
@@ -71,6 +70,13 @@ function loadAirplane(scene, camera, controls, noiseOffset, terrainPlane) {
                         root.position.set(0, 0, 0);
 
                         setupPropeller(root);
+                        root.traverse((child) => {
+                            if (!child.isMesh) return;
+                            child.castShadow = true;
+                            // Less shiny, or the wings turn white when the sun hits them
+                            for (const material of [child.material].flat()) material.specular?.multiplyScalar(0.3);
+                        });
+                        addPilot(root);
                         
                         const localAxesHelper = new THREE.AxesHelper(2);
                         localAxesHelper.name = 'localAxes';
@@ -118,18 +124,24 @@ function loadAirplane(scene, camera, controls, noiseOffset, terrainPlane) {
                             lights.spotlight.position.set(0, 0.25, 1.25);
                             lights.spotTarget.position.set(0, 0.25, 15);
                             
-                            // Ensure spotlight is visible by default
-                            lights.spotlight.visible = true;
-                            
                             // Add spotlight and target to the airplane
                             root.add(lights.spotlight);
                             root.add(lights.spotTarget);
                             
-                            const coneGeometry = new THREE.ConeGeometry(8, 20, 32); // Cool light cone effect
+                            // Cool light cone effect. Open at the end and fading toward it, because the
+                            // camera looks through it from behind
+                            const coneGeometry = new THREE.ConeGeometry(8, 20, 32, 6, true);
+                            const { position } = coneGeometry.attributes;
+                            const colors = new Float32Array(position.count * 4).fill(1);
+                            for (let i = 0; i < position.count; i++) {
+                                colors[i * 4 + 3] = ((position.getY(i) + 10) / 20) ** 1.5;
+                            }
+                            coneGeometry.setAttribute('color', new THREE.BufferAttribute(colors, 4));
                             const coneMaterial = new THREE.MeshBasicMaterial({
                                 color: 0xEFC576,
+                                vertexColors: true,
                                 transparent: true,
-                                opacity: 0.08,
+                                opacity: 0,  // Set by updateHeadlight
                                 side: THREE.BackSide,
                                 depthWrite: false
                             });
@@ -137,7 +149,7 @@ function loadAirplane(scene, camera, controls, noiseOffset, terrainPlane) {
                             lightCone.name = 'lightCone';
                             lightCone.rotation.x = -Math.PI / 2;
                             lightCone.position.set(0, 0.25, 11);
-                            lightCone.visible = true; // Visible by default along with spotlight
+                            lightCone.userData.noOutline = true;
                             root.add(lightCone);
                         }
 
@@ -161,8 +173,9 @@ function setupPropeller(root) {
     propeller.rotation.x = -TILT;
 }
 
-// Spin the propeller, faster at higher flight speeds
-export function updatePropeller(root, speedMultiplier, deltaTime) {
+// Everything on the plane that moves by itself: the propeller, which spins faster at higher speeds, and the pilot
+export function updateParts(root, speedMultiplier, deltaTime) {
+    updatePilot(speedMultiplier, _currentRoll, _currentYawRate, deltaTime);
     const propeller = root.getObjectByName('Propeller');
     if (!propeller) return;
 
@@ -261,25 +274,27 @@ function applyRotations(root, currentRoll, currentPitch, currentYaw) {
     root.rotation.set(currentPitch, currentYaw, currentRoll);
 }
 
-function handleFlashlight(root, keys, lights) {
-    if (keys.f) {
-        // Only toggle if this is the first frame the key is pressed
-        if (!keys.fPressed) {
-            keys.fPressed = true;  // Mark as pressed
-            if (lights && lights.spotlight) {
-                lights.spotlight.visible = !lights.spotlight.visible;
-                // Find the light cone in the scene
-                const lightCone = root.getObjectByName('lightCone', true);  // true means search recursively
-                if (lightCone) {
-                    lightCone.visible = !lightCone.visible;
-                }
-            }
-        }
-        // Keep fPressed true while key is held
-    } else {
-        // Key is released, reset the pressed flag
-        keys.fPressed = false;
+// The headlight turns on by itself at night. F switches it on or off until the next dusk or dawn
+const LIGHT_CONE_OPACITY = 0.2;
+let isHeadlightOn = false;
+let isNight = false;
+let brightness = 0;
+
+export function updateHeadlight(root, lights, night, isToggled, hasPower, deltaTime) {
+    if (isNight !== night > 0.5) {
+        isNight = night > 0.5;
+        isHeadlightOn = isNight;
     }
+    if (isToggled) isHeadlightOn = !isHeadlightOn;
+
+    // Changes the brightness and never the visibility: hiding a light makes every material
+    // recompile, which freezes the game for a moment
+    const target = isHeadlightOn ? 1 : 0;
+    brightness = hasPower ? THREE.MathUtils.lerp(brightness, target, 1 - Math.exp(-14 * deltaTime)) : 0;
+    lights.spotlight.intensity = lights.spotlightIntensity * brightness;
+
+    const lightCone = root.getObjectByName('lightCone');
+    if (lightCone) lightCone.material.opacity = LIGHT_CONE_OPACITY * brightness;
 }
 
-export { loadAirplane, handleRollAndYaw, handlePitch, handleFlashlight, applyRotations }; 
+export { loadAirplane, handleRollAndYaw, handlePitch, applyRotations };

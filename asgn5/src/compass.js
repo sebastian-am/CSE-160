@@ -3,142 +3,149 @@
 
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { camera } from './camera.js';
 
-let compassBase;
-let compassNeedle;
-let compassGroup;
-let scene;
-
-// Configuration for compass positioning
+// Sizes are compared to the radius of the compass. North (+Z) is at the top, and east (-X) is on the right
 const COMPASS_CONFIG = {
-    distance: 0.18,
-    scale: 0.015,
-    rotationSpeed: 0.05,
-    // Position offsets (in screen space)
-    offsetX: -0.11,     // left/right
-    offsetY: -0.05,     // up/down
-    offsetZ: 0.0,      // forward/backward
+    needleLength: 0.54,     // Ends before the letters
+    needleWidth: 0.9,
+    letterRadius: 0.67,     // From the center to the middle of the letters
+    markerRadius: 0.89,     // From the center to the dots on the rim
     // Compass swing parameters
-    swingDamping: 0.05,    // Resistance of the spring
-    swingStrength: 2.0,    // Strength of the spring
-    swingSpeed: 0.2        // Speed of the spring
+    swingStrength: 60,      // Strength of the spring
+    swingDamping: 6         // Resistance of the spring
 };
 
+let compassNeedle;
+let frame = new THREE.Mesh();
+
 // Variables for compass swing
-let currentHeading = 0;
-let targetHeading = 0;
+let currentHeading = 0;  // North
 let headingVelocity = 0;
 
-// Load the compass model
-export function loadCompass(sceneRef) {
-    scene = sceneRef;
-    return new Promise((resolve) => {
-        const gltfLoader = new GLTFLoader();
-        gltfLoader.setPath('../assets/compass/');
+// Dots on the rim, in the direction of the places to fly to
+const markers = [0, 1, 2].map(() => new THREE.Mesh(new THREE.SphereGeometry(0.09, 12, 10), new THREE.MeshBasicMaterial()));
 
-        compassGroup = new THREE.Group();
-        compassGroup.name = 'compass';
+// The letters of the model are too thin for the pixels, so these are drawn in their place, pixel by pixel
+const LETTERS = {
+    N: ['#...#', '##..#', '#.#.#', '#..##', '#...#'],
+    E: ['####', '#...', '###.', '#...', '####'],
+    S: ['.####', '#....', '.###.', '....#', '####.'],
+    W: ['#...#', '#...#', '#.#.#', '##.##', '#...#']
+};
+const LETTER_PLACES = { N: [0, -1], E: [1, 0], S: [0, 1], W: [-1, 0] };
+const LETTER_COLORS = { N: '#b0382c', E: '#33261d', S: '#33261d', W: '#33261d' };
+const letterCanvas = document.createElement('canvas');
+const letterTexture = new THREE.CanvasTexture(letterCanvas);
+Object.assign(letterTexture, { colorSpace: THREE.SRGBColorSpace, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, generateMipmaps: false });
 
-        gltfLoader.load(
-            'body.glb',
-            (gltf) => {
-                compassBase = gltf.scene;
-                compassBase.scale.set(COMPASS_CONFIG.scale, COMPASS_CONFIG.scale, COMPASS_CONFIG.scale);
-                compassBase.rotation.y = Math.PI;
-                compassGroup.add(compassBase);
-
-                gltfLoader.load(
-                    'needle.glb',
-                    (gltf) => {
-                        compassNeedle = gltf.scene;
-                        compassNeedle.scale.set(COMPASS_CONFIG.scale, COMPASS_CONFIG.scale, COMPASS_CONFIG.scale);
-                        compassNeedle.rotation.y = Math.PI;
-                        compassGroup.add(compassNeedle);
-
-                        scene.add(compassGroup);
-                        resolve(compassGroup);
-                    },
-                    undefined,
-                    (error) => {
-                        console.error("Error loading needle GLB:", error);
-                        resolve(null);
-                    }
-                );
-            },
-            undefined,
-            (error) => {
-                console.error("Error loading body GLB:", error);
-                resolve(null);
-            }
-        );
-    });
+// size: of the whole compass in pixels. One pixel of the letters is one pixel of the picture. font: for smooth ones.
+// radius: of the compass, if there's space around it
+export function drawLetters(size, font, radius = size / 2) {
+    letterCanvas.width = letterCanvas.height = size;
+    const context = letterCanvas.getContext('2d');
+    if (font) return drawSmoothLetters(context, size, font, radius);
+    for (const [letter, rows] of Object.entries(LETTERS)) {
+        const [x, y] = LETTER_PLACES[letter].map(side => (size - 1) / 2 + Math.round(side * COMPASS_CONFIG.letterRadius * size / 2));
+        context.fillStyle = LETTER_COLORS[letter];
+        rows.forEach((row, j) => [...row].forEach((dot, i) => {
+            if (dot === '#') context.fillRect(x - Math.floor(row.length / 2) + i, y - Math.floor(rows.length / 2) + j, 1, 1);
+        }));
+    }
+    letterTexture.dispose();
+    letterTexture.needsUpdate = true;
 }
 
-// Update compass position and rotation
-export function updateCompass() {
-    if (!compassGroup || !scene) {
-        return;
+function drawSmoothLetters(context, size, font, radius) {
+    context.font = `bold ${Math.round(radius * 0.34)}px ${font}`;
+    context.textAlign = 'center';
+    context.textBaseline = 'middle';
+    for (const [letter, place] of Object.entries(LETTER_PLACES)) {
+        const [x, y] = place.map(side => size / 2 + side * COMPASS_CONFIG.letterRadius * radius);
+        context.fillStyle = LETTER_COLORS[letter];
+        context.fillText(letter, x, y + radius * 0.02);
     }
+    letterTexture.dispose();
+    letterTexture.needsUpdate = true;
+}
 
-    const airplane = scene.getObjectByName('airplane');
-    if (!airplane) {
-        return;
+// Leaves out the letters of the model, which are farther from the middle than the star
+function removeLetters(geometry) {
+    const { position } = geometry.attributes, index = [];
+    const isLetter = i => Math.hypot(position.getY(i), position.getZ(i)) > 0.58;
+    const count = geometry.index ? geometry.index.count : position.count;
+    for (let i = 0; i < count; i += 3) {
+        const corners = [i, i + 1, i + 2].map(j => geometry.index ? geometry.index.getX(j) : j);
+        if (!corners.some(isLetter)) index.push(...corners);
     }
+    geometry.setIndex(index);
+}
 
-    // Get camera's position and forward direction
-    const cameraPosition = new THREE.Vector3();
-    camera.getWorldPosition(cameraPosition);
-    
-    // Calculate position in front of camera
-    const forward = new THREE.Vector3(0, 0, -1);
-    forward.applyQuaternion(camera.quaternion);
-    
-    // Create a vector for the right direction
-    const right = new THREE.Vector3(1, 0, 0);
-    right.applyQuaternion(camera.quaternion);
-    
-    // Create a vector for the up direction
-    const up = new THREE.Vector3(0, 1, 0);
-    up.applyQuaternion(camera.quaternion);
-    
-    // Calculate the final position
-    const compassPosition = cameraPosition.clone()
-        .add(forward.multiplyScalar(COMPASS_CONFIG.distance))
-        .add(right.multiplyScalar(COMPASS_CONFIG.offsetX))
-        .add(up.multiplyScalar(COMPASS_CONFIG.offsetY));
-    
-    compassGroup.position.copy(compassPosition);
-    
-    // Make compass face the same direction as the camera
-    compassGroup.quaternion.copy(camera.quaternion);
-    // compassGroup.lookAt(cameraPosition);
+const wrapAngle = angle => Math.atan2(Math.sin(angle), Math.cos(angle));
 
-    // Update needle rotation with swing effect
-    if (compassNeedle) {
-        // Get plane's forward vector
-        const planeForward = new THREE.Vector3(0, 0, 1);
-        planeForward.applyQuaternion(airplane.quaternion);
-        // Calculate heading: atan2(x, z) gives angle from +Z axis
-        // North (z=1, x=0) = 0, East (z=0, x=1) = π/2, South (z=-1, x=0) = π, West (z=0, x=-1) = -π/2
-        // Subtract π/2 to correct for needle model orientation (if pointing perpendicular when heading north)
-        targetHeading = Math.atan2(planeForward.x, planeForward.z) - Math.PI / 2;
+// Load the compass model. It's one unit big and looks toward +Z
+export async function loadCompass() {
+    const loader = new GLTFLoader().setPath('../assets/compass/');
+    const compass = new THREE.Group();
+    compass.add(...markers);
+    try {
+        const [body, needle] = await Promise.all([loader.loadAsync('body.glb'), loader.loadAsync('needle.glb')]);
+        body.scene.rotation.y = needle.scene.rotation.y = Math.PI;
+        body.scene.updateMatrixWorld(true);
+        body.scene.traverse((object) => {
+            if (!object.isMesh) return;
+            if (object.material.name === 'gray') {
+                removeLetters(object.geometry);
+                object.material.color.set(0x5a4c44);
+            }
+            if (object.material.name === 'Dark_blue') {
+                frame = object.clone();
+                frame.material = object.material.clone();
+                object.matrixWorld.decompose(frame.position, frame.quaternion, frame.scale);
+            }
+        });
+        compass.add(body.scene);
 
-        // Get the shortest angle diff
-        let angleDiff = targetHeading - currentHeading;
-        if (angleDiff > Math.PI) angleDiff -= Math.PI * 2;
-        if (angleDiff < -Math.PI) angleDiff += Math.PI * 2;
+        const letters = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.MeshStandardMaterial({ map: letterTexture, alphaTest: 0.5 }));
+        letters.position.z = 0.065;
+        compass.add(letters);
+        compass.userData.letters = letters;
 
-        // Apply spring physics for swinging effect
-        const springForce = angleDiff * COMPASS_CONFIG.swingSpeed;
-        headingVelocity += springForce * COMPASS_CONFIG.swingStrength;
-        headingVelocity *= (1 - COMPASS_CONFIG.swingDamping);
-        currentHeading += headingVelocity;
-
-        // Normalize current heading to be between pi and -pi
-        if (currentHeading > Math.PI) currentHeading -= Math.PI * 2;
-        if (currentHeading < -Math.PI) currentHeading += Math.PI * 2;
-
-        compassNeedle.rotation.z = currentHeading;
+        compassNeedle = new THREE.Group();
+        compassNeedle.add(needle.scene);
+        needle.scene.scale.set(COMPASS_CONFIG.needleWidth, COMPASS_CONFIG.needleLength, 1);
+        compass.add(compassNeedle);
+    } catch (error) {
+        console.error('Error loading the compass:', error);
     }
-} 
+    return compass;
+}
+
+export const getNeedleAngle = () => currentHeading;
+
+// A copy of the rim without the dial, for the map
+export const getCompassFrame = () => frame;
+
+// heading: of the plane, 0 = north, growing toward +X. targets: up to three { x, z, color }
+export function updateCompass(heading, noiseOffset, targets, deltaTime) {
+    const { markerRadius, swingStrength, swingDamping } = COMPASS_CONFIG;
+    markers.forEach((marker, i) => {
+        const target = targets[i];
+        marker.visible = Boolean(target);
+        if (!target) return;
+        const angle = Math.atan2(target.x - noiseOffset.x, target.z - noiseOffset.z);
+        marker.position.set(-Math.sin(angle) * markerRadius, Math.cos(angle) * markerRadius, 0.25);
+        marker.material.color.set(target.color);
+    });
+
+    // The red end points where the plane is going, with a swing effect
+    if (!compassNeedle) return;
+    // Apply spring physics for swinging effect, in small steps so slow frames don't break it
+    const steps = Math.ceil(deltaTime / 0.01);
+    for (let i = 0; i < steps; i++) {
+        const step = deltaTime / steps;
+        headingVelocity += wrapAngle(heading - currentHeading) * swingStrength * step;
+        headingVelocity *= Math.exp(-swingDamping * step);
+        currentHeading = wrapAngle(currentHeading + headingVelocity * step);
+    }
+    compassNeedle.rotation.z = currentHeading;
+}

@@ -1,10 +1,15 @@
 import * as THREE from 'three';
 import { createNoise2D } from 'https://cdn.skypack.dev/simplex-noise';
+import { camera } from './camera.js';
 
 //===============================================
 // Global Variables
 //===============================================
 /** @type {Array<THREE.Mesh>} */ let trailParticles = [];  // Array to track active trail particles
+/** @type {THREE.Group} */ const trailGroup = new THREE.Group();
+trailGroup.name = 'trail';
+trailGroup.userData.noOutline = true;
+/** @type {number} */ let currentTime = 0;      // Milliseconds of flying, stands still while paused
 /** @type {number} */ let lastSpawnTime = 0;    // Track last spawn time
 /** @type {Object} */ let lastNoiseOffset = { x: 0, z: 0 };  // Track last offset for smooth movement
 /** @type {boolean} */ let isFadingOut = false;  // True after a crash: no new puffs, the rest age out
@@ -12,11 +17,12 @@ import { createNoise2D } from 'https://cdn.skypack.dev/simplex-noise';
 // Constants and Configuration
 const TRAIL_CONFIG = {
     MAX_PARTICLES: 100,            // Maximum number of trail particles (doubled from 50)
-    SPAWN_INTERVAL: 50,            // Milliseconds between spawns (halved from 100 for twice as many)
+    SPAWN_INTERVAL: 33,            // Milliseconds between spawns
     LIFETIME: 2000,               // How long each particle lives (ms)
     SIZE: { min: 0.3, max: 0.5 }, // Size range for trail particles
     COLOR: 0xE0E0E0,              // Light grey color
     FADE_START: 0.7,              // When to start fading (percentage of lifetime)
+    CAMERA_FADE: { CLOSE: 5, FAR: 14 },  // Distance from the camera where it's gone, and where it's normal again
     SPAWN_DISTANCE: -1.2,         // Distance behind airplane to spawn particles (closer to tail)
     SPAWN_OFFSET: { y: -0.5 },    // Vertical offset relative to spawn position
     POSITION_VARIANCE: 0.3,       // How much to vary x,y position
@@ -67,19 +73,19 @@ function createTrailParticle(x, y, z) {
     });
 
     const particle = new THREE.Mesh(particleGeometry, material);
-    particle.scale.setScalar(size);
     particle.position.set(x, y, z);
-    particle.userData = { createdAt: Date.now() };
+    particle.rotation.set(Math.random() * 6, Math.random() * 6, 0);
+    particle.userData = { createdAt: currentTime, size };
     return particle;
 }
 
 //===============================================
 // Main Functions
 //===============================================
-export function updateTrail(scene, airplane, noiseOffset) {
+export function updateTrail(airplane, noiseOffset, deltaTime) {
     if (!airplane) return;
 
-    const currentTime = Date.now();
+    currentTime += deltaTime * 1000;
     
     // Calculate the change in offset
     const deltaX = noiseOffset.x - lastNoiseOffset.x;
@@ -118,7 +124,7 @@ export function updateTrail(scene, airplane, noiseOffset) {
             spawnPos.z
         );
         
-            scene.add(particle);
+            trailGroup.add(particle);
             trailParticles.push(particle);
             lastSpawnTime = currentTime;
         }
@@ -132,15 +138,18 @@ export function updateTrail(scene, airplane, noiseOffset) {
         const age = currentTime - particle.userData.createdAt;
         const lifetimeRatio = age / TRAIL_CONFIG.LIFETIME;
         
-        if (lifetimeRatio > TRAIL_CONFIG.FADE_START) {
-            const newOpacity = 0.8 * (1 - lifetimeRatio) / (1 - TRAIL_CONFIG.FADE_START);
-            particle.material.opacity = newOpacity;
-            particle.material.transparent = true;
-        }
+        // Get smaller with age
+        particle.scale.setScalar(particle.userData.size * (1 - lifetimeRatio * 0.6));
+
+        // Fade at the end of its life, and close to the camera, which flies right through the trail
+        const fade = Math.min((1 - lifetimeRatio) / (1 - TRAIL_CONFIG.FADE_START), 1);
+        const { CLOSE, FAR } = TRAIL_CONFIG.CAMERA_FADE;
+        const nearCamera = THREE.MathUtils.smoothstep(particle.position.distanceTo(camera.position), CLOSE, FAR);
+        particle.material.opacity = 0.8 * fade * nearCamera;
         
         // Remove old particles based on normal lifetime
         if (age > TRAIL_CONFIG.LIFETIME) {
-            scene.remove(particle);
+            trailGroup.remove(particle);
             particle.material.dispose();
             trailParticles.splice(index, 1);
             continue; // Skip movement updates for removed particles
@@ -162,7 +171,11 @@ export function fadeOutTrail() {
 }
 
 export function clearTrail(scene) {
-    trailParticles.forEach(particle => scene.remove(particle));
+    trailParticles.forEach((particle) => {
+        trailGroup.remove(particle);
+        particle.material.dispose();
+    });
+    scene.add(trailGroup);
     trailParticles = [];
     isFadingOut = false;
 } 
