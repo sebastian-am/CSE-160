@@ -1,7 +1,6 @@
 import * as THREE from 'three';
 import { weather } from './weather.js';
 import { PLANE_COLOR } from './map.js';
-import { nameTools, nameUniforms, placeLetters } from './nameTag.js';
 import { createMaterial, drawPicture, drawSheet, prepareSheet, setUniforms, blendBySun, toCss } from './sheet.js';
 
 // Draws the world with only a few colors, like old computers did. Everything in between is a pattern of dots
@@ -54,7 +53,7 @@ const colorTools = /* glsl */`
     }
 `;
 
-const shader = colorTools + nameTools + /* glsl */`
+const shader = colorTools + /* glsl */`
     uniform int size;                   // Screen pixels for each dot
     uniform float haze;
     uniform vec3 blob[1];
@@ -75,7 +74,7 @@ const shader = colorTools + nameTools + /* glsl */`
         float clearness = exp(-pow(haze / closeness, 2.0));
         float beside = getCloseness(p + ivec2(1, 0)) + getCloseness(p - ivec2(1, 0)) + getCloseness(p + ivec2(0, 1)) + getCloseness(p - ivec2(0, 1));
         if ((4.0 * closeness - beside) / closeness > 0.16 && clearness + pattern > 0.62 && figure == 0) best = colors[0];
-        if (isBehindFigure(p) || getInk(gl_FragCoord.xy / vec2(textureSize(picture, 0) * size), texel, 1.0 / closeness) > 0.5) best = colors[0];
+        if (isBehindFigure(p)) best = colors[0];
 
         if (isMark(texel)) {
             // The lights of the jobs keep their own color, and get fewer dots where they fade out
@@ -114,7 +113,6 @@ const panelShader = colorTools + /* glsl */`
     }
 `;
 const material = createMaterial(shader, ['size', 'haze', 'blob', 'contrast', 'colorful', 'spread', 'planeLight', 'colors']);
-Object.assign(material.uniforms, nameUniforms);
 const panelMaterial = createMaterial(panelShader, ['contrast', 'colorful', 'spread', 'planeLight', 'colors', 'planeColor'], true);
 panelMaterial.uniforms.planeColor.value = new THREE.Color(PLANE_COLOR);
 material.uniforms.colors.value = panelMaterial.uniforms.colors.value = LOOKS[0].colors;
@@ -140,9 +138,7 @@ export const dithered = {
     setDetail: (pixelSize) => { size = Math.max(pixelSize - 1, 1); },
     draw: (renderer, scene, camera, place, haze) => {
         renderer.getDrawingBufferSize(screenSize);
-        const width = Math.ceil(screenSize.x / size), height = Math.ceil(screenSize.y / size);
-        placeLetters(camera);
-        drawPicture(renderer, scene, camera, width, height);
+        drawPicture(renderer, scene, camera, Math.ceil(screenSize.x / size), Math.ceil(screenSize.y / size));
         drawSheet(renderer, material, camera, null, { ...getSettings(), size, haze });
     },
     prepare: renderer => prepareSheet(renderer, material, null),

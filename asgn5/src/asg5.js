@@ -37,7 +37,6 @@ import { updateJobTexts, startJob, forgetJob, getTargets, JOBS, JOB_KINDS } from
 import { updateStamps, setStampPictures, showAlbum, isAlbumOpen } from './stamps.js';
 import { drawStampPictures } from './stampPictures.js';
 import { figureTools } from './figures.js';
-import { nameTools, nameUniforms, placeLetters } from './nameTag.js';
 import { COMPANION_NAMES, chooseCompanion, getCompanionLabel, getNextCompanion } from './companions.js';
 import { showToast } from './hud.js';
 import { toggleSound, updateSound, playSound } from './sound.js';
@@ -127,8 +126,8 @@ function fadeOutlinesWithDistance(pass) {
     const near = camera.near.toFixed(4), far = camera.far.toFixed(4);
     const original = 'gl_FragColor = texel * Strength;';
     const material = pass.pixelatedMaterial;
-    Object.assign(material.uniforms, { outlineFog, ...nameUniforms });
-    material.fragmentShader = 'uniform float outlineFog;\n' + figureTools + nameTools + material.fragmentShader.replace(original, `
+    material.uniforms.outlineFog = outlineFog;
+    material.fragmentShader = 'uniform float outlineFog;\n' + figureTools + material.fragmentShader.replace(original, `
         float outlineDistance = ${near} * ${far} / (${far} - depth * (${far} - ${near}));
         float haze = outlineDistance * outlineFog;
         // Solid, or the page would shine through the lights of the jobs. Their alpha is a mark for the other looks
@@ -144,7 +143,6 @@ function fadeOutlinesWithDistance(pass) {
                 break;
             }
         }
-        gl_FragColor.rgb *= mix(1.0, 0.05, getInk(vUv, texel, outlineDistance));
     `);
 }
 
@@ -804,10 +802,7 @@ function animate(currentTime = performance.now()) {
     updateDashboard(airplane, noiseOffset, getTargets(), deltaTime);
 
     // Render the scene
-    if (!drawLook(renderer, scene, camera, noiseOffset, scene.fog ? scene.fog.density : 0)) {
-        placeLetters(camera);
-        composer.render();
-    }
+    if (!drawLook(renderer, scene, camera, noiseOffset, scene.fog ? scene.fog.density : 0)) composer.render();
     drawDashboard(renderer);
 
     camera.position.sub(shake);

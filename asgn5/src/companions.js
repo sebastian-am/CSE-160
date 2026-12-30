@@ -78,15 +78,16 @@ function startBending(parts, sides, color) {
 
 // Curled up on a cushion and asleep, with its face to the back, where the camera is. Its tail is happy
 function createCat() {
-    const s = 0.086, UP = new THREE.Vector3(0, 1, 0), floor = 0.16;
-    const cushion = [paint(place(ball(1, 2).scale(0.114, 0.05, 0.148), 0, 0.13, 0), CUSHION)];
+    const s = 0.086, HEAD = [0.03, 0.216, -0.1], UP = new THREE.Vector3(0, 1, 0), floor = 0.11;
+    const cushion = [paint(place(ball(1, 2).scale(0.106, 0.042, 0.146), 0, 0.102, 0), CUSHION)];
 
-    // From the neck around to the back, in a ring that's so small that there's no hole in it
-    const start = -0.6, end = 3.75, ring = 0.066;
+    // From the neck around to the back, in a ring that's so small that there's no hole in it. It lies between the walls,
+    // so it's longer than wide
+    const start = -0.6, end = 3.75, ring = new THREE.Vector3(0.05, 1, 0.072);
     const getBody = (along) => {
         const angle = start + (end - start) * along, across = new THREE.Vector3(Math.cos(angle), 0, Math.sin(angle));
         const roundEnd = Math.sqrt(Math.max(1 - Math.max((along - 0.8) / 0.2, 0) ** 2, 0));
-        return [across.clone().multiplyScalar(ring).setY(0.235 - floor), across, UP.clone().multiplyScalar(0.92), (0.068 + 0.016 * Math.sin(along * 2.6)) * roundEnd];
+        return [across.clone().multiply(ring).setY(0.172 - floor), across, UP.clone().multiplyScalar(0.95), (0.058 + 0.014 * Math.sin(along * 2.6)) * roundEnd];
     };
     const { geometry, corners } = startBending(16, 9, BLACK);
     bend(geometry, corners, getBody).computeVertexNormals();
@@ -100,14 +101,14 @@ function createCat() {
         // Closed eyes that smile
         face.push(paint(place(new THREE.TorusGeometry(s * 0.17, s * 0.045, 4, 8, Math.PI).scale(1, 0.85, 1).rotateX(-0.2).rotateY(side * 0.42), side * s * 0.45, s * 0.08, s * 0.955), LASHES));
     }
-    const head = createFigure('cat head', face, companionMaterial, [0.03, 0.262, -0.115]);
+    const head = createFigure('cat head', face, companionMaterial, HEAD);
     head.rotation.set(0.12, Math.PI - 0.2, 0.14, 'YXZ');
 
     const collar = [
-        paint(new THREE.TorusGeometry(0.066, 0.013, 5, 10), COLLAR),
-        paint(place(ball(0.02), 0.03, -0.062, 0.02), BELL)
+        paint(new THREE.TorusGeometry(0.058, 0.013, 5, 10), COLLAR),
+        paint(place(ball(0.02), 0.028, -0.05, 0.022), BELL)
     ];
-    const ribbon = createFigure('cat collar', collar, companionMaterial, [0.055, 0.243, -0.06]);
+    const ribbon = createFigure('cat collar', collar, companionMaterial, [0.045, 0.188, -0.055]);
     ribbon.rotation.y = 0.75;
 
     // The tail reaches over the edge to the outside. Its tip follows a bit later
@@ -115,9 +116,9 @@ function createCat() {
     const tail = startBending(PARTS, 6, BLACK), tailMesh = createFigure('cat tail', [tail.geometry], companionMaterial);
     tailMesh.frustumCulled = false;
     const wag = (seconds) => {
-        const line = [new THREE.Vector3(-0.1, 0.228, -0.02)], ups = [];
+        const line = [new THREE.Vector3(-0.075, 0.192, -0.02)], ups = [];
         for (let i = 0; i <= PARTS; i++) {
-            const along = i / PARTS, angle = 0.05 + along * 0.75 + (0.38 + along * 0.35) * Math.sin(seconds * 1.9 - along * 1.3);
+            const along = i / PARTS, angle = 0.3 + along * 0.5 + (0.25 + along * 0.45) * Math.sin(seconds * 1.9 - along * 1.3);
             const direction = outside.clone().multiplyScalar(Math.cos(angle)).addScaledVector(UP, Math.sin(angle));
             ups.push(new THREE.Vector3().crossVectors(direction, beside));
             line.push(line[i].clone().addScaledVector(direction, LENGTH / PARTS));
@@ -133,7 +134,7 @@ function createCat() {
         update: ({ seconds }) => {
             const breath = Math.sin(seconds * 1.5);
             body.scale.y = 1 + breath * 0.03;
-            head.position.y = 0.262 + breath * 0.003;
+            head.position.y = HEAD[1] + breath * 0.003;
             wag(seconds);
         }
     };

@@ -3,7 +3,6 @@ import { dithered } from './dithered.js';
 import { topographic } from './topographic.js';
 import { watercolor } from './watercolor.js';
 import { setStyle } from './hud.js';
-import { placeLetters } from './nameTag.js';
 
 // How the world is drawn. The pixel look is the one from the start, made by the passes in asg5.js. The others have
 // { sharpness, mostPixels, setDetail(pixelSize), start(), draw(renderer, scene, camera, place, haze), prepare(renderer),
@@ -38,7 +37,6 @@ export function setLookDetail(pixelSize) {
 // place: of the plane in the world. haze: how thick the fog is. Returns false for the pixel look
 export function drawLook(renderer, scene, camera, place, haze) {
     if (!LOOKS[current]) return false;
-    placeLetters(null);  // The dithered one changes this
     LOOKS[current].draw(renderer, scene, camera, place, haze);
     for (const [name, color] of Object.entries(LOOKS[current].getPageColors?.() ?? {})) setStyle(document.body, name, color);
     return true;
